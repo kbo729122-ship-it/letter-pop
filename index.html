@@ -342,14 +342,21 @@
   #app{height:var(--appH,100dvh)}
   .overlay{padding:calc(max(env(safe-area-inset-top),8px) + 6px) 12px calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + 10px)}
   .panel{max-height:100%}
-  /* 主页卡片弹性撑满可用高度：角色区与模式卡分掉多余高度，底部按钮贴近安全区 */
-  #startOverlay{align-items:stretch}
-  .startPanel{height:100%;max-height:none;display:flex;flex-direction:column;overflow-y:auto}
-  .startPanel>*{flex:none}
-  .startPanel .bearBigWrap{flex:1 1 auto;min-height:118px;width:100%!important;max-width:240px;height:auto!important}
-  .startPanel .modeCards{flex:1 1 auto;min-height:122px}
+  /* 主页保持浏览器版自然比例：卡片不撑满高度，角色与模式卡自然高度不拉伸；
+     standalone 长屏多出来的高度只作上下留白，整卡在安全区内居中。宽度贴近屏幕两侧。 */
+  #startOverlay{align-items:center;padding-left:10px;padding-right:10px}
+  .startPanel{width:100%;max-height:100%;overflow-y:auto}
   .modeCard{display:flex;flex-direction:column;align-items:flex-start}
   .modeCard .mcGo{margin-top:auto}
+  @media (min-height:820px){
+    /* 长屏（standalone）：整卡略偏上，区块间距适度放大，比例仍与浏览器版一致 */
+    #startOverlay{padding-bottom:calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + 52px)}
+    .startPanel{padding-top:20px;padding-bottom:22px}
+    .startPanel .bearBigWrap{margin-top:8px}
+    .startPanel .legend{margin-top:14px}
+    .startPanel .modeCards{margin-top:16px}
+    .startPanel .btnRow4{margin-top:14px}
+  }
   /* 棋盘页撑满：棋盘面板占满剩余高度，键帽居中，工具栏贴底 */
   #boardWrap{flex:1 1 auto;min-height:0;width:100%;max-width:536px;margin-top:10px;display:flex;align-items:center;justify-content:center}
   #tools{margin-bottom:0}
