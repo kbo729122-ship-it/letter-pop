@@ -333,7 +333,64 @@
   body[data-skin="explorer"] #startChar,body[data-skin="explorer"] #resultBear{filter:drop-shadow(0 6px 8px rgba(140,90,60,.30)) drop-shadow(-14px 20px 16px rgba(255,190,60,.42))}
   @media (prefers-reduced-motion:reduce){#startChar,#bear,#resultBear,.react-jump,.react-excited,.react-spin,.react-sad,.react-squash{animation:none!important}}
 
+
+  /* ===== iOS 主屏幕 standalone 全屏适配：视口少报高度时用 --appH 撑满，背景铺到屏幕最底 ===== */
+  html{background:var(--bg)}
+  html,body{height:100%;height:-webkit-fill-available;height:var(--appH,100dvh)}
+  body{bottom:auto}
+  body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:var(--appH,100dvh)}
+  #app{height:var(--appH,100dvh)}
+  .overlay{padding:calc(max(env(safe-area-inset-top),8px) + 6px) 12px calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + 10px)}
+  .panel{max-height:100%}
+  /* 主页卡片弹性撑满可用高度：角色区与模式卡分掉多余高度，底部按钮贴近安全区 */
+  #startOverlay{align-items:stretch}
+  .startPanel{height:100%;max-height:none;display:flex;flex-direction:column;overflow-y:auto}
+  .startPanel>*{flex:none}
+  .startPanel .bearBigWrap{flex:1 1 auto;min-height:118px;width:100%!important;max-width:240px;height:auto!important}
+  .startPanel .modeCards{flex:1 1 auto;min-height:122px}
+  .modeCard{display:flex;flex-direction:column;align-items:flex-start}
+  .modeCard .mcGo{margin-top:auto}
+  /* 棋盘页撑满：棋盘面板占满剩余高度，键帽居中，工具栏贴底 */
+  #boardWrap{flex:1 1 auto;min-height:0;width:100%;max-width:536px;margin-top:10px;display:flex;align-items:center;justify-content:center}
+  #tools{margin-bottom:0}
+  #palette{bottom:calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + var(--appGap,0px) + 92px)}
 </style>
+<script>
+/* standalone 全屏高度实测：iOS 主屏幕模式下 innerHeight/100dvh 会比屏幕矮一截（底部露白），
+   用屏幕真实高度补齐写入 --appH；普通浏览器不写，继续用 100dvh 跟随工具栏。 */
+(function(){
+  function fit(){
+    try{
+      var de=document.documentElement,iw=window.innerWidth,ih=window.innerHeight;
+      var vv=window.visualViewport?window.visualViewport.height:0;
+      var sa=window.navigator.standalone===true||
+        (window.matchMedia&&(window.matchMedia("(display-mode: standalone)").matches||
+                             window.matchMedia("(display-mode: fullscreen)").matches));
+      var h=Math.max(ih,vv||0);
+      if(sa&&window.screen){
+        var sw=window.screen.width||0,sh=window.screen.height||0;
+        var full=ih>=iw?Math.max(sw,sh):Math.min(sw,sh);
+        if(full>h&&full-h<=180)h=full;
+      }
+      if(sa||h>ih+1){
+        de.style.setProperty("--appH",h+"px");
+        de.style.setProperty("--appGap",Math.max(0,h-ih)+"px");
+      }else{
+        de.style.removeProperty("--appH");
+        de.style.removeProperty("--appGap");
+      }
+      de.classList.toggle("standalone",!!sa);
+      window.__appH=h;
+    }catch(e){}
+  }
+  fit();
+  window.addEventListener("resize",fit);
+  window.addEventListener("orientationchange",function(){fit();setTimeout(fit,60);setTimeout(fit,300);});
+  window.addEventListener("pageshow",fit);
+  if(window.visualViewport)window.visualViewport.addEventListener("resize",fit);
+  window.__fitApp=fit;
+})();
+</script>
 </head>
 <body>
 <div id="themeFx" aria-hidden="true"></div>
@@ -1568,23 +1625,29 @@ const canvas=$("board"),ctx=canvas.getContext("2d");
 let cell=36,boardPx=360;
 let _lastResizeKey="";
 function resize(){
+  if(window.__fitApp)window.__fitApp();
+  const appH=window.__appH||window.innerHeight;
   const hudH=$("hud").offsetHeight,toolsH=$("tools").offsetHeight;
-  const availH=window.innerHeight-hudH-38-toolsH-36;
+  const wrapH=$("boardWrap").clientHeight-16;
+  const availH=wrapH>200?wrapH:appH-hudH-38-toolsH-36;
   boardPx=Math.max(250,Math.min(window.innerWidth-16,520,availH));
   cell=boardPx/COLS;
   const dpr=Math.min(window.devicePixelRatio||1,1.5); /* DPR 封顶1.5：画布像素量比2.0少44% */
-  const key=boardPx+"x"+window.innerWidth+"x"+window.innerHeight+"x"+dpr;
+  const key=boardPx+"x"+window.innerWidth+"x"+appH+"x"+dpr;
   if(key===_lastResizeKey)return;_lastResizeKey=key;
   canvas.width=boardPx*dpr;canvas.height=boardPx*dpr;
   canvas.style.width=boardPx+"px";canvas.style.height=boardPx+"px";
   ctx.setTransform(dpr,0,0,dpr,0,0);
-  const fx=$("fxCanvas");fx.width=window.innerWidth*dpr;fx.height=window.innerHeight*dpr;
-  fx.style.width=window.innerWidth+"px";fx.style.height=window.innerHeight+"px";
+  const fx=$("fxCanvas");fx.width=window.innerWidth*dpr;fx.height=appH*dpr;
+  fx.style.width=window.innerWidth+"px";fx.style.height=appH+"px";
   fx.getContext("2d").setTransform(dpr,0,0,dpr,0,0);
   spriteCache={key:"",imgs:[]};boardBgCache={key:"",cv:null};boardDirty=true;fxDirty=true;
 }
 let _resizeTimer=null;
-window.addEventListener("resize",()=>{clearTimeout(_resizeTimer);_resizeTimer=setTimeout(resize,120);});
+function scheduleResize(){clearTimeout(_resizeTimer);_resizeTimer=setTimeout(resize,120);}
+window.addEventListener("resize",scheduleResize);
+window.addEventListener("orientationchange",()=>{scheduleResize();setTimeout(resize,350);});
+if(window.visualViewport)window.visualViewport.addEventListener("resize",scheduleResize);
 function posToCell(e){
   const r=canvas.getBoundingClientRect();
   return{col:Math.floor((e.clientX-r.left)/cell),row:Math.floor((e.clientY-r.top)/cell)};
@@ -1760,7 +1823,7 @@ function spawnConfetti(){
 }
 function addConfetti(scatter){
   const W=window.innerWidth;
-  confetti.push({x:Math.random()*W,y:scatter?-Math.random()*window.innerHeight*0.7:-24,
+  confetti.push({x:Math.random()*W,y:scatter?-Math.random()*(window.__appH||window.innerHeight)*0.7:-24,
     vx:(Math.random()-0.5)*1.6,vy:2+Math.random()*2.6,size:5+Math.random()*7,
     color:RAINBOW[Math.floor(Math.random()*RAINBOW.length)],
     shape:["rect","star","heart","dot","spark"][Math.floor(Math.random()*5)],
@@ -1768,14 +1831,14 @@ function addConfetti(scatter){
 }
 function drawFx(now,dt){
   if(!confetti.length&&now>=confettiUntil){
-    if(fxDirty){const fx=$("fxCanvas");fx.getContext("2d").clearRect(0,0,window.innerWidth,window.innerHeight);fxDirty=false;}
+    if(fxDirty){const fx=$("fxCanvas");fx.getContext("2d").clearRect(0,0,window.innerWidth,(window.__appH||window.innerHeight));fxDirty=false;}
     return; /* 没纸屑时不每帧清全屏画布 */
   }
   fxDirty=true;
   const fx=$("fxCanvas"),g=fx.getContext("2d");
-  g.clearRect(0,0,window.innerWidth,window.innerHeight);
+  g.clearRect(0,0,window.innerWidth,(window.__appH||window.innerHeight));
   if(now<confettiUntil&&confetti.length<110){addConfetti(false);}
-  confetti=confetti.filter(c=>c.y<window.innerHeight+40&&c.life<5200);
+  confetti=confetti.filter(c=>c.y<(window.__appH||window.innerHeight)+40&&c.life<5200);
   confetti.forEach(c=>{
     c.life+=16.7*dt;c.x+=(c.vx+Math.sin(now*0.004+c.phase)*1.1)*dt;c.y+=c.vy*dt;c.rot+=c.vr*dt;
     const alpha=c.life>4200?Math.max(0,1-(c.life-4200)/900):1;
