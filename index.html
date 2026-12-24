@@ -1040,28 +1040,36 @@ function buildDecodeQueue(){
   Object.keys(SAMPLES).forEach(sw=>{SAMPLES[sw].up.forEach((_,i)=>push(sw,"up",i));push(sw,"space",0);});
   return q;
 }
+let decodeInFlight=0;
 function decodeOne(it){
   let settled=false;
-  /* 看门狗：个别环境 decodeAudioData 既不成功也不失败地挂住，
-     6 秒没结算就按失败重试，不让头几次消除永久没声 */
-  const watchdog=setTimeout(()=>bad(),6000);
+  decodeInFlight++;
+  /* 看门狗：Safari 个别情况下 decodeAudioData 长时间挂住。4 秒没结算就
+     另起一次重试，但不把这次判死——迟到的成功照样存入 buffer，
+     旧版 settled 守卫把迟到成功丢掉，解码一慢就永久哑巴。 */
+  const watchdog=setTimeout(()=>{ if(!settled)bad(true); },4000);
   const ok=buf=>{
-    if(settled)return;settled=true;clearTimeout(watchdog);
-    if(it.kind==="space")buffers[it.sw].space=buf;
-    else buffers[it.sw][it.kind][it.idx]=buf;
-    decodedCount++;updateSampleState();
+    clearTimeout(watchdog);
+    const slot=it.kind==="space"?buffers[it.sw].space:buffers[it.sw][it.kind][it.idx];
+    if(!slot){
+      if(it.kind==="space")buffers[it.sw].space=buf;
+      else buffers[it.sw][it.kind][it.idx]=buf;
+      decodedCount++;updateSampleState();
+    }
+    if(!settled){settled=true;decodeInFlight--;scheduleDecode(true);}
     flushPendingSounds(); /* 刚解好的轴若有人在排队等，立刻补播 */
   };
-  const bad=()=>{
-    if(settled)return;settled=true;clearTimeout(watchdog);
+  const bad=(hung)=>{
+    if(settled)return;settled=true;clearTimeout(watchdog);decodeInFlight--;
     it.tries++;lastDecodeFailAt=performance.now();
-    if(it.tries<3){
-      /* 失败不计数、不丢弃：稍后插回队首重试（每次重试重新 atob，
-         decodeAudioData 会 detach 传入的 ArrayBuffer，不能复用） */
-      setTimeout(()=>{decodeQueue.unshift(it);scheduleDecode(true);},250*it.tries);
+    const slot=it.kind==="space"?buffers[it.sw].space:buffers[it.sw][it.kind][it.idx];
+    if(slot){scheduleDecode(true);return;} /* 并行重试已解好，不再重复 */
+    if(it.tries<4){
+      setTimeout(()=>{decodeQueue.unshift(it);scheduleDecode(true);},hung?60:250*it.tries);
     }else{
       decodeFailed++;failedDecodes.push(it);updateSampleState();
     }
+    scheduleDecode(true);
   };
   try{
     const bin=atob(it.b64),bytes=new Uint8Array(bin.length);
@@ -1073,26 +1081,12 @@ function decodeOne(it){
   }catch(e){bad();}
 }
 function scheduleDecode(urgent){
-  if(!AC||decodeRunning||!decodeQueue.length)return;
-  decodeRunning=true;
-  const step=()=>{
-    if(!AC||!decodeQueue.length){decodeRunning=false;return;}
-    /* 每片最多启动 4 个解码、主线程不超过约 8ms；解码本身异步，
-       atob 单个采样约 13KB 可忽略，不会冻住点按 */
-    const t0=performance.now();
-    for(let n=0;n<2&&decodeQueue.length&&performance.now()-t0<5;n++)
-      decodeOne(decodeQueue.shift());
-    if(decodeQueue.length){
-      /* 优先采样不等空闲：setTimeout(0) 连轴转，头几次消除前就解好；
-         剩余变体才走空闲分批，不跟动画抢帧 */
-      if(decodeQueue[0].prio)setTimeout(step,0);
-      else if(window.requestIdleCallback)requestIdleCallback(step,{timeout:120});
-      else setTimeout(step,16);
-    }else decodeRunning=false;
-  };
-  /* 首次手势 / 补播催促时同步启动第一批，不等下一帧 */
-  if(urgent)step();
-  else setTimeout(step,0);
+  /* 不再等 requestIdleCallback：首次点按同步泵起必需采样，其余也随
+     解码完成逐个补位。并发封顶 6，避免 Safari 同时解几十个采样挂住；
+     采样都是 5~20KB 小 WAV，异步解码不挡点按。 */
+  if(!AC)return;
+  while(decodeInFlight<6&&decodeQueue.length)
+    decodeOne(decodeQueue.shift());
 }
 function boostDecode(sw){
   /* 某个轴还没解好就被点到：把它剩下的采样提到队首并立即解 */
@@ -1125,16 +1119,18 @@ function resumeAudio(){
   try{
     const p=AC.resume();
     if(p&&p.then)p.then(()=>{
-      if(AC&&AC.state==="running"){audioUnlocked=true;flushPendingSounds();}
+      if(AC&&AC.state==="running"){audioUnlocked=true;scheduleDecode(true);flushPendingSounds();}
     },()=>{});
   }catch(e){}
   playSilentUnlock();
 }
 function initAudio(){
+  unlockFallbackPool();
   if(AC&&AC.state==="running"&&!decodeQueue.length&&!failedDecodes.length){
     audioUnlocked=true;
     const gv=save.muted?0:0.95;
     if(master&&master.gain.value!==gv)master.gain.value=gv;
+    flushPendingSounds(); /* 快速路径不许把排队补播吞掉 */
     return;
   }
   setAudioSessionPlayback();
@@ -1173,17 +1169,59 @@ function updateSampleState(){
   if(typeof splashProgress==="function")splashProgress();
 }
 let variantIdx=0;
+/* HTMLAudio 兜底：Safari 下 WebAudio 解码挂住/失败或 context 一直
+   不 running 时，用同一真实采样经 <audio> 播放，绝不永久哑巴。 */
+const fallbackPool=[];let fallbackPlays=0,fallbackUnlocked=false;
+const SILENT_WAV="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+function unlockFallbackPool(){
+  if(fallbackUnlocked)return;fallbackUnlocked=true;
+  for(let i=0;i<8;i++){
+    try{
+      const el=new Audio();el.preload="auto";el.volume=0;el.src=SILENT_WAV;
+      const p=el.play();if(p&&p.then)p.then(()=>{el.pause();el.currentTime=0;},()=>{});
+      fallbackPool.push(el);
+    }catch(e){}
+  }
+}
+function playFallbackSound(p){
+  if(save.muted)return;
+  const o=p.opt,s=SAMPLES[o._bank];if(!s)return;
+  const b64=o.kind==="space"?s.space:(o.kind==="up"?(s.up[0]||s.down[0]):s.down[0]);
+  if(!b64)return;
+  let el=fallbackPool.find(e=>e.paused||e.ended);
+  if(!el){if(fallbackPool.length>=14)return;el=new Audio();fallbackPool.push(el);}
+  try{
+    el.src="data:audio/wav;base64,"+b64;
+    el.volume=Math.max(0,Math.min(1,(o.vol==null?1:o.vol)*(o._mVol||1)*0.95));
+    el.playbackRate=Math.max(0.5,Math.min(2,(o._mRate||1)*(o.rate||1)));
+    try{el.preservesPitch=false;el.webkitPreservesPitch=false;}catch(e){}
+    const pr=el.play();if(pr&&pr.catch)pr.catch(()=>{});
+    fallbackPlays++;
+  }catch(e){}
+}
 function queuePendingSound(colorIdx,opt,since){
-  if(pendingSounds.length>=28)pendingSounds.shift();
-  const delay=opt.at!=null&&AC?Math.max(0,(opt.at-AC.currentTime)*1000):0;
-  const copy=Object.assign({},opt);delete copy.at;
-  pendingSounds.push({colorIdx,opt:copy,delay,since:since||performance.now()});
+  if(pendingSounds.length>=28){const dropped=pendingSounds.shift();if(dropped)dropped.done=true;}
+  let delay=0;
+  if(opt.delay!=null)delay=opt.delay;
+  else if(opt.at!=null)delay=AC?(opt.at>AC.currentTime?(opt.at-AC.currentTime)*1000:0):opt.at*1000;
+  const copy=Object.assign({},opt);delete copy.at;delete copy.delay;
+  const entry={colorIdx,opt:copy,delay,since:since||performance.now(),done:false};
+  pendingSounds.push(entry);
+  /* 排队 450ms 还没被 WebAudio 播出（解码挂住/context 不恢复）就兜底播，
+     并标记 done，之后 flush 不会重复播同一声 */
+  setTimeout(()=>{
+    if(entry.done)return;
+    const i=pendingSounds.indexOf(entry);if(i<0)return;
+    pendingSounds.splice(i,1);entry.done=true;
+    if(performance.now()-entry.since<=PENDING_FRESH_MS)playFallbackSound(entry);
+  },delay+450);
 }
 function flushPendingSounds(){
   if(!AC||AC.state!=="running"||!pendingSounds.length)return;
   const now=performance.now(),queue=pendingSounds;
   pendingSounds=[];
   queue.forEach(p=>{
+    if(p.done)return;p.done=true;
     if(now-p.since>PENDING_FRESH_MS)return; /* 太旧的声音丢弃，不齐爆 */
     const opt=Object.assign({},p.opt,{at:AC.currentTime+0.01+p.delay/1000,_since:p.since});
     playSwitch(p.colorIdx,opt);
@@ -1193,11 +1231,19 @@ function playSwitch(colorIdx,opt){
   opt=opt||{};
   if(save.muted)return;
   if(!AC)initAudio();
-  if(!AC||!master)return;
   const pack=opt.pack||curPack();
   let bank,bankName,mRate=1,mVol=1;
   if(opt.sample){bankName=opt.sample;bank=buffers[opt.sample];}
   else{const m=pack.map[colorIdx];bankName=m[0];bank=buffers[m[0]];mRate=m[1];mVol=m[2];}
+  opt=Object.assign({},opt,{_bank:bankName,_mRate:mRate,_mVol:mVol});
+  if(!AC||!master){
+    /* WebAudio 建不起来：同一采样走 HTMLAudio，按原间隔播 */
+    const delay=opt.delay!=null?opt.delay:(opt.at!=null?opt.at*1000:0);
+    const entry={colorIdx,opt,delay,since:performance.now(),done:true};
+    if(delay>0)setTimeout(()=>playFallbackSound(entry),delay);
+    else playFallbackSound(entry);
+    return;
+  }
   if(!bank){boostDecode(bankName);queuePendingSound(colorIdx,opt,opt._since);return;}
   const pick=arr=>{const ready=arr.filter(Boolean);return ready.length?ready[(variantIdx++)%ready.length]:null;};
   let buf=null;
@@ -1225,34 +1271,28 @@ function playSwitch(colorIdx,opt){
   src.connect(g);node.connect(master);
   activeVoices++;
   src.onended=()=>{activeVoices=Math.max(0,activeVoices-1);try{src.disconnect();g.disconnect();if(node!==g)node.disconnect();}catch(e){}};
-  src.start(opt.at||AC.currentTime);
+  src.start(AC.currentTime+(opt.at!=null?Math.max(0,opt.at-AC.currentTime):(opt.delay||0)/1000));
 }
 function previewPack(pack){
   initAudio();
-  if(!AC)return;
   pack.map.forEach(m=>boostDecode(m[0]));
-  const t0=AC.currentTime+0.03;
-  [0,1,2,3,4,5].forEach((c,i)=>playSwitch(c,{pack,vol:1,at:t0+i*0.16}));
+  [0,1,2,3,4,5].forEach((c,i)=>playSwitch(c,{pack,vol:1,delay:30+i*160}));
 }
 function buttonSound(){
   initAudio();
-  if(!AC)return;
-  const t=AC.currentTime;
-  playSwitch(0,{vol:.85,at:t});
-  playSwitch(0,{kind:"up",vol:.4,at:t+0.095});
+  playSwitch(0,{vol:.85});
+  playSwitch(0,{kind:"up",vol:.4,delay:95});
 }
 /* 失败音效：真实采样下行糯声——rainy-75 大键低音调放慢开场，
    再三下奶油轴音调逐个降低的闷响，音量柔和不刺耳（与过关上扬琶音相对） */
 function failSound(){
   if(save.muted)return;
   initAudio();
-  if(!AC)return;
-  const t=AC.currentTime+0.02;
-  playSwitch(0,{sample:"rainy-75",kind:"space",vol:.78,rate:0.70,at:t});
-  playSwitch(0,{sample:"rainy-75",vol:.52,rate:0.92,at:t+0.30});
-  playSwitch(0,{sample:"rainy-75",vol:.47,rate:0.81,at:t+0.58});
-  playSwitch(0,{sample:"rainy-75",vol:.42,rate:0.70,at:t+0.88});
-  playSwitch(0,{sample:"rainy-75",kind:"up",vol:.20,rate:0.66,at:t+1.14});
+  playSwitch(0,{sample:"rainy-75",kind:"space",vol:.78,rate:0.70,delay:20});
+  playSwitch(0,{sample:"rainy-75",vol:.52,rate:0.92,delay:320});
+  playSwitch(0,{sample:"rainy-75",vol:.47,rate:0.81,delay:600});
+  playSwitch(0,{sample:"rainy-75",vol:.42,rate:0.70,delay:900});
+  playSwitch(0,{sample:"rainy-75",kind:"up",vol:.20,rate:0.66,delay:1160});
 }
 /* 轻松熊安慰语录：随机轮换，不连着重复同一句 */
 const COMFORT_LINES=[
@@ -3440,7 +3480,7 @@ window.__game={
   get audioState(){return AC?AC.state:"none";},get audioUnlocked(){return audioUnlocked;},
   get pendingSounds(){return pendingSounds.length;},get decodeFailed(){return decodeFailed;},
   get standalone(){return isStandalone();},get audioContext(){return AC;},initAudio,buttonSound,playSwitch,
-  audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
+  audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,fallbackPlays,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
   get coins(){return save.coins;},get totalScore(){return save.totalScore;},get clearedMax(){return save.clearedMax;},get campaign(){return campaign;},get levelElim(){return levelElim;},get levelStartScore(){return levelStartScore;},get inv(){return save.inv;},get unlocked(){return save.unlocked;},get skin(){return save.skin;},get pack(){return save.pack;},
   remaining:remainingCount,hasMoves,groupAt,levelParams,genBoardColors,genClassicColors,mulberry32,boardStats,GLYPHS,scoreThreshold,remainingBonus,settleLevel,
   cellCenter:(col,row)=>{const r=canvas.getBoundingClientRect();return{x:r.left+(col+0.5)*cell,y:r.top+(row+0.5)*cell};},
