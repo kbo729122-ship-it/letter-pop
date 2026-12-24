@@ -2,6 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Cache-Control" content="no-cache, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Letter Pop · 键帽消消星</title>
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -74,7 +77,7 @@ window.__fitApp=fit;
 <span class="splashCap" style="left:11%;bottom:19%;width:36px;height:36px;font-size:15px;--rot:8deg;animation-delay:1s;background:linear-gradient(180deg,#71b8fe,#3c9afe);box-shadow:0 4px 0 #1b78ea">E</span>
 <span class="splashCap" style="right:11%;bottom:23%;width:36px;height:36px;font-size:15px;--rot:-8deg;animation-delay:.2s;background:linear-gradient(180deg,#febf5f,#feac2f);box-shadow:0 4px 0 #ed910a">T</span>
 <span class="splashCap" style="right:18%;top:7%;width:32px;height:32px;font-size:14px;--rot:-7deg;animation-delay:.7s;background:linear-gradient(180deg,#a083fe,#7d5bfe);box-shadow:0 4px 0 #613be8">R</span>
-<img class="splashIcon" id="splashIcon" src="assets/img/icon.webp" alt="Letter Pop 图标：轻松熊抱着粉色星星键帽">
+<img class="splashIcon" id="splashIcon" src="assets/img/icon.webp?v=20261225b" alt="Letter Pop 图标：轻松熊抱着粉色星星键帽">
 <h1>Letter Pop</h1>
 <div class="splashSub">键 帽 消 消 星</div>
 <div class="loadTrack"><div id="splashLoadFill"></div></div>
@@ -355,7 +358,10 @@ body[data-skin="christmas"] #boardWrap::before{content:"";position:absolute;left
 .setRow{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--card);border:2px solid var(--line);border-radius:18px;padding:12px 14px;margin-top:10px;text-align:left;box-shadow:0 7px 18px rgba(150,90,140,.12)}
 .setRow b{font-size:15.5px;color:var(--ink)}
 .setRow p{font-size:12.5px;font-weight:700;color:var(--sub);line-height:1.45;margin-top:1px}
-#saveCode{width:100%;height:74px;margin-top:10px;border-radius:15px;border:2px solid var(--track);background:var(--card);color:var(--ink);font-family:ui-monospace,Menlo,monospace;font-size:11px;padding:9px;resize:none;outline:none;word-break:break-all}
+#saveCode{width:100%;height:118px;margin-top:10px;border-radius:15px;border:2.5px solid #ffb020;background:var(--card);color:var(--ink);font-family:ui-monospace,Menlo,monospace;font-size:16px;line-height:1.4;padding:12px;resize:none;outline:none;word-break:break-all;-webkit-user-select:text;user-select:text}
+  .setRow.saveTransfer{border:2.5px solid #ffb020;box-shadow:0 8px 22px rgba(255,176,32,.35)}
+  #settingsOverlay{align-items:flex-start;padding-top:max(env(safe-area-inset-top),14px)}
+  #settingsOverlay .panel{max-height:calc(100dvh - 28px);overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .skinPrev .charImg{position:absolute;right:1px;bottom:0;height:54px;max-width:52px;object-fit:contain;filter:drop-shadow(0 3px 4px rgba(90,55,30,.35));z-index:1}
 .skinPrev .capsRow{justify-content:flex-start;left:5px;right:auto;z-index:2}
 #skinPreview{position:fixed;inset:0;z-index:45;display:none;flex-direction:column;overflow:hidden}
@@ -635,15 +641,17 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 <div class="setRow"><div><b>角色动画</b></div><button class="miniBtn" id="setAnimBtn">关掉</button></div>
 <div class="setRow"><div><b>玩法引导</b></div><button class="miniBtn" id="setGuideBtn">查看</button></div>
 <div class="setRow"><div><b>添加到主屏幕</b></div><button class="miniBtn" id="setA2hsBtn">看看</button></div>
-<div class="setRow" style="display:block">
-<b>存档搬家</b>
-<textarea id="saveCode" placeholder="粘贴存档码"></textarea>
+<div class="setRow saveTransfer" style="display:block">
+<b style="font-size:17px">存档搬家 · 换图标不丢进度</b>
+<p>更新后不用删图标：关掉游戏重新打开就是新版，进度还在。换手机或重加图标前，先复制存档码保存好，再在新版粘贴导入，关卡、金币、主题、道具、签到、成就、难度全部恢复。</p>
+<textarea id="saveCode" placeholder="存档码粘贴到这里，或点下面按钮生成"></textarea>
+<button class="bigBtn alt" id="pasteBtn" style="font-size:17px;padding:16px">从剪贴板粘贴存档码</button>
 <div class="btnRow">
-<button class="bigBtn alt" id="exportBtn" style="font-size:15px">生成并复制存档码</button>
-<button class="bigBtn alt" id="importBtn" style="font-size:15px">导入存档码</button>
+<button class="bigBtn" id="exportBtn" style="font-size:16px;padding:16px 6px;letter-spacing:1px">一键复制存档码</button>
+<button class="bigBtn alt" id="importBtn" style="font-size:16px;padding:16px 6px">导入存档码</button>
 </div>
 </div>
-<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 挑战难度</div>
+<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 挑战难度2</div>
 </div>
 </div>
 <div class="overlay" id="shopOverlay">
@@ -700,26 +708,26 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 </div>
 </div>
 </div>
-<link rel="apple-touch-icon" sizes="180x180" href="assets/img/apple-touch-icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/img/apple-touch-icon.png?v=20261225b">
 <script>
 "use strict";
 const IMG={
 "icon":document.getElementById("splashIcon").src,
-"bear-honey":"assets/img/bear-honey.webp",
-"bear-sleep":"assets/img/bear-sleep.webp",
-"bear-jump":"assets/img/bear-jump.webp",
-"bear-fall":"assets/img/bear-fall.webp",
-"bear-stand":"assets/img/bear-stand.webp",
-"bear-run":"assets/img/bear-run.webp",
-"korilakkuma":"assets/img/korilakkuma.webp",
-"kiiroitori":"assets/img/kiiroitori.webp",
-"chairoi":"assets/img/chairoi.webp",
-"explorer":"assets/img/explorer.webp",
-"redhood":"assets/img/redhood.webp",
-"pirate":"assets/img/pirate.webp",
-"vampire":"assets/img/vampire.webp",
-"xmas-bear":"assets/img/xmas-bear.webp",
-"candy-kori":"assets/img/candy-kori.webp"
+"bear-honey":"assets/img/bear-honey.webp?v=20261225b",
+"bear-sleep":"assets/img/bear-sleep.webp?v=20261225b",
+"bear-jump":"assets/img/bear-jump.webp?v=20261225b",
+"bear-fall":"assets/img/bear-fall.webp?v=20261225b",
+"bear-stand":"assets/img/bear-stand.webp?v=20261225b",
+"bear-run":"assets/img/bear-run.webp?v=20261225b",
+"korilakkuma":"assets/img/korilakkuma.webp?v=20261225b",
+"kiiroitori":"assets/img/kiiroitori.webp?v=20261225b",
+"chairoi":"assets/img/chairoi.webp?v=20261225b",
+"explorer":"assets/img/explorer.webp?v=20261225b",
+"redhood":"assets/img/redhood.webp?v=20261225b",
+"pirate":"assets/img/pirate.webp?v=20261225b",
+"vampire":"assets/img/vampire.webp?v=20261225b",
+"xmas-bear":"assets/img/xmas-bear.webp?v=20261225b",
+"candy-kori":"assets/img/candy-kori.webp?v=20261225b"
 };
 const COLOR_NAMES=["珊瑚粉","薄荷青","天空蓝","葡萄紫","琥珀橙","彩虹"];
 const SKINS=[
@@ -930,7 +938,7 @@ const PROPS=[
 {id:"shuffle",name:"洗牌",price:180,desc:"重新打乱整个棋盘"},
 {id:"bomb",name:"炸弹",price:260,desc:"炸掉 3×3 一片键帽"},
 ];
-const SAMPLES={"rainy-75":{"down":["assets/audio/rainy-75-down0.wav","assets/audio/rainy-75-down1.wav","assets/audio/rainy-75-down2.wav","assets/audio/rainy-75-down3.wav"],"up":["assets/audio/rainy-75-up0.wav","assets/audio/rainy-75-up1.wav"],"space":"assets/audio/rainy-75-space.wav"},"thocky":{"down":["assets/audio/thocky-down0.wav","assets/audio/thocky-down1.wav","assets/audio/thocky-down2.wav","assets/audio/thocky-down3.wav"],"up":["assets/audio/thocky-up0.wav","assets/audio/thocky-up1.wav"],"space":"assets/audio/thocky-space.wav"},"topre":{"down":["assets/audio/topre-down0.wav","assets/audio/topre-down1.wav","assets/audio/topre-down2.wav","assets/audio/topre-down3.wav"],"up":["assets/audio/topre-up0.wav","assets/audio/topre-up1.wav"],"space":"assets/audio/topre-space.wav"},"lubed-tactile":{"down":["assets/audio/lubed-tactile-down0.wav","assets/audio/lubed-tactile-down1.wav","assets/audio/lubed-tactile-down2.wav","assets/audio/lubed-tactile-down3.wav"],"up":["assets/audio/lubed-tactile-up0.wav","assets/audio/lubed-tactile-up1.wav"],"space":"assets/audio/lubed-tactile-space.wav"},"linear":{"down":["assets/audio/linear-down0.wav","assets/audio/linear-down1.wav","assets/audio/linear-down2.wav","assets/audio/linear-down3.wav"],"up":["assets/audio/linear-up0.wav","assets/audio/linear-up1.wav"],"space":"assets/audio/linear-space.wav"},"clicky-blue":{"down":["assets/audio/clicky-blue-down0.wav","assets/audio/clicky-blue-down1.wav","assets/audio/clicky-blue-down2.wav"],"up":["assets/audio/clicky-blue-up0.wav","assets/audio/clicky-blue-up1.wav"],"space":"assets/audio/clicky-blue-space.wav"}};
+const SAMPLES={"rainy-75":{"down":["assets/audio/rainy-75-down0.wav?v=20261225b","assets/audio/rainy-75-down1.wav?v=20261225b","assets/audio/rainy-75-down2.wav?v=20261225b","assets/audio/rainy-75-down3.wav?v=20261225b"],"up":["assets/audio/rainy-75-up0.wav?v=20261225b","assets/audio/rainy-75-up1.wav?v=20261225b"],"space":"assets/audio/rainy-75-space.wav?v=20261225b"},"thocky":{"down":["assets/audio/thocky-down0.wav?v=20261225b","assets/audio/thocky-down1.wav?v=20261225b","assets/audio/thocky-down2.wav?v=20261225b","assets/audio/thocky-down3.wav?v=20261225b"],"up":["assets/audio/thocky-up0.wav?v=20261225b","assets/audio/thocky-up1.wav?v=20261225b"],"space":"assets/audio/thocky-space.wav?v=20261225b"},"topre":{"down":["assets/audio/topre-down0.wav?v=20261225b","assets/audio/topre-down1.wav?v=20261225b","assets/audio/topre-down2.wav?v=20261225b","assets/audio/topre-down3.wav?v=20261225b"],"up":["assets/audio/topre-up0.wav?v=20261225b","assets/audio/topre-up1.wav?v=20261225b"],"space":"assets/audio/topre-space.wav?v=20261225b"},"lubed-tactile":{"down":["assets/audio/lubed-tactile-down0.wav?v=20261225b","assets/audio/lubed-tactile-down1.wav?v=20261225b","assets/audio/lubed-tactile-down2.wav?v=20261225b","assets/audio/lubed-tactile-down3.wav?v=20261225b"],"up":["assets/audio/lubed-tactile-up0.wav?v=20261225b","assets/audio/lubed-tactile-up1.wav?v=20261225b"],"space":"assets/audio/lubed-tactile-space.wav?v=20261225b"},"linear":{"down":["assets/audio/linear-down0.wav?v=20261225b","assets/audio/linear-down1.wav?v=20261225b","assets/audio/linear-down2.wav?v=20261225b","assets/audio/linear-down3.wav?v=20261225b"],"up":["assets/audio/linear-up0.wav?v=20261225b","assets/audio/linear-up1.wav?v=20261225b"],"space":"assets/audio/linear-space.wav?v=20261225b"},"clicky-blue":{"down":["assets/audio/clicky-blue-down0.wav?v=20261225b","assets/audio/clicky-blue-down1.wav?v=20261225b","assets/audio/clicky-blue-down2.wav?v=20261225b"],"up":["assets/audio/clicky-blue-up0.wav?v=20261225b","assets/audio/clicky-blue-up1.wav?v=20261225b"],"space":"assets/audio/clicky-blue-space.wav?v=20261225b"}};
 const COLS=10,ROWS=10,TOTAL_LEVELS=5000;
 const $=id=>document.getElementById(id);
 const CHAPTERS=["奶油小镇","蜂蜜森林","马卡龙巷","樱花车站","星空天台","圣诞小屋","薄荷海湾","薰衣草山丘","蜂蜜王国","彩虹之巅"];
@@ -1040,10 +1048,10 @@ function clearPendingSounds(){
 pendingSounds.forEach(p=>{p.done=true;if(p._timer)clearTimeout(p._timer);});
 pendingSounds=[];
 }
-function setAudioSessionPlayback(){
+function setAudioSessionAmbient(){
 try{
-if(navigator.audioSession&&navigator.audioSession.type!=="playback")
-navigator.audioSession.type="playback";
+if(navigator.audioSession&&navigator.audioSession.type!=="ambient")
+navigator.audioSession.type="ambient";
 }catch(e){}
 }
 function buildDecodeQueue(){
@@ -1165,6 +1173,7 @@ function retryFailedDecodes(){
   }
 }
 function createAudioContext(){
+  setAudioSessionAmbient(); /* 先设 ambient 混音再建 context，不抢小窗视频的音频会话 */
   const ctx=new (window.AudioContext||window.webkitAudioContext)();
   AC=ctx;
   master=AC.createGain();restoreMasterGain();
@@ -1218,8 +1227,8 @@ function rebuildAudioContext(){
 }
 function resumeAudio(force){
   if(document.hidden)return;
-  setAudioSessionPlayback();
-  if(!AC)return;
+  if(!AC)return; /* 还没点按过就不碰音频会话，一打开不打断小窗视频 */
+  setAudioSessionAmbient(); /* resume 前先设 ambient，与小窗声音混播 */
   if(AC.state==="closed"){rebuildAudioContext();return;}
   restoreMasterGain();
   if(AC.state==="running"){
@@ -1243,6 +1252,8 @@ function resumeAudio(force){
 }
 function initAudio(){
   const inGesture=gestureRecent(1200);
+  if(!AC&&!inGesture)return; /* 加载时不预建 context、不播静默解锁，等第一次点按再解锁 */
+  setAudioSessionAmbient(); /* 首次手势解锁/每次恢复前先设 ambient 混音 */
   if(AC&&AC.state==="closed"){rebuildAudioContext();return;}
   if(AC&&audioNeedsRecovery){
     restoreMasterGain(); /* 静音标记只认 save.muted，恢复不误置 */
@@ -1259,7 +1270,7 @@ function initAudio(){
     if(inGesture&&webAudioBroken){audioNeedsRecovery=true;recoveryRebuildUsed=true;rebuildAudioContext();return;}
     audioUnlocked=true;restoreMasterGain();flushPendingSounds();return;
   }
-  setAudioSessionPlayback();
+  setAudioSessionAmbient();
   if(!AC){
     try{createAudioContext();}catch(e){AC=null;master=null;return;}
   }
@@ -1441,6 +1452,7 @@ function onAudioHidden(){
   try{if(_loopTimer){clearTimeout(_loopTimer);_loopTimer=null;}}catch(e){}
 }
 function onAudioVisible(){
+  if(AC)setAudioSessionAmbient(); /* 回前台恢复前先设 ambient，不打断小窗视频 */
   if(!wasHidden){
     if(typeof kickLoop==="function")kickLoop();
     if(AC&&(AC.state!=="running"||audioNeedsRecovery)){audioNeedsRecovery=true;resumeAudio(false);}
@@ -3561,31 +3573,104 @@ const obj=JSON.parse(decodeURIComponent(escape(atob(code.replace(/\s+/g,"")))));
 if(!obj||typeof obj!=="object"||typeof obj.coins!=="number"||!obj.inv)throw new Error("bad save");
 return obj;
 }
-let importArmed=false;
+let importArmed=false,pendingImport=null,pendingImportCode="";
+/* 导入规范化：旧存档码缺的字段补默认值（难度/签到/成就/统计等），
+   关卡总分金币主题音效包道具签到成就难度原样保留；存档键不变 */
+function normalizeImportedSave(obj){
+  const o=Object.assign({coins:60,inv:{hammer:1,paint:1,shuffle:1,bomb:0},stars:{},unlocked:1,best:0,
+    packsOwned:["cream"],pack:"cream",skinsOwned:["cream"],skin:"cream",muted:false},obj);
+  if(!o.inv||typeof o.inv!=="object")o.inv={hammer:1,paint:1,shuffle:1,bomb:0};
+  if(!o.stars||typeof o.stars!=="object")o.stars={};
+  if(typeof o.clearedMax!=="number"){
+    const sl=Object.keys(o.stars).map(Number).filter(n=>o.stars[n]>0);
+    o.clearedMax=Math.max(0,(o.unlocked||1)-1,...sl);
+  }
+  if(typeof o.totalScore!=="number")o.totalScore=o.clearedMax>0?scoreThreshold(o.clearedMax):0;
+  if(typeof o.levelStartScore!=="number")o.levelStartScore=o.totalScore;
+  if(!o.daily||typeof o.daily!=="object")o.daily={};
+  o.daily=Object.assign({doneDate:"",lastDone:"",streak:0,maxStreak:0,best:{},propDate:"",doneDays:0},o.daily);
+  if(!o.signin||typeof o.signin!=="object")o.signin={};
+  o.signin=Object.assign({last:"",count:0},o.signin);
+  if(!o.stats||typeof o.stats!=="object")o.stats={};
+  o.stats=Object.assign({elimTotal:0,maxGroup:0,perfect:0,lowRemain:0,propUse:0,colorElim:[0,0,0,0,0]},o.stats);
+  if(!Array.isArray(o.stats.colorElim)||o.stats.colorElim.length<5)o.stats.colorElim=[0,0,0,0,0];
+  if(!o.achClaimed||typeof o.achClaimed!=="object")o.achClaimed={};
+  if(o.difficulty!=="challenge")o.difficulty="normal";
+  /* 数值字段强制转有限数字：别人给的存档码不能塞标记进页面 */
+  const num=(v,d)=>{const n=Number(v);return isFinite(n)?n:d;};
+  o.coins=num(o.coins,60);o.best=num(o.best,0);o.unlocked=num(o.unlocked,1);
+  o.clearedMax=num(o.clearedMax,0);o.totalScore=num(o.totalScore,0);o.levelStartScore=num(o.levelStartScore,o.totalScore);
+  ["hammer","paint","shuffle","bomb"].forEach(k=>{o.inv[k]=num(o.inv[k],0);});
+  Object.keys(o.stars).forEach(k=>{o.stars[k]=num(o.stars[k],0);});
+  o.signin.count=num(o.signin.count,0);if(typeof o.signin.last!=="string")o.signin.last="";
+  ["elimTotal","maxGroup","perfect","lowRemain","propUse"].forEach(k=>{o.stats[k]=num(o.stats[k],0);});
+  o.stats.colorElim=o.stats.colorElim.map(v=>num(v,0));
+  o.daily.streak=num(o.daily.streak,0);o.daily.doneDays=num(o.daily.doneDays,0);
+  if(!Array.isArray(o.packsOwned))o.packsOwned=["cream"];
+  if(!Array.isArray(o.skinsOwned))o.skinsOwned=["cream"];
+  o.packsOwned=o.packsOwned.filter(x=>typeof x==="string");
+  o.skinsOwned=o.skinsOwned.filter(x=>typeof x==="string");
+  if(typeof o.skin!=="string")o.skin="cream";
+  if(typeof o.pack!=="string")o.pack="cream";
+  if(typeof o.title!=="string")o.title="";
+  return o;
+}
+$("pasteBtn").onclick=()=>{
+  initAudio();buttonSound();
+  const ta=$("saveCode");
+  const fail=()=>{ta.focus();toast("长按输入框，点「粘贴」");};
+  if(navigator.clipboard&&navigator.clipboard.readText){
+    navigator.clipboard.readText().then(t=>{
+      if(t&&t.trim()){ta.value=t.trim();importArmed=false;pendingImport=null;$("importBtn").textContent="导入存档码";
+        toast("已粘贴，点「导入存档码」");ta.scrollIntoView({block:"center",behavior:"smooth"});}
+      else fail();
+    }).catch(fail);
+  }else fail();
+};
+/* 聚焦输入框时滚到可视区中央，键盘弹起不顶飞、按钮可达 */
+$("saveCode").addEventListener("focus",()=>{
+  setTimeout(()=>{try{$("saveCode").scrollIntoView({block:"center",behavior:"smooth"});}catch(e){}},320);
+});
 $("exportBtn").onclick=()=>{
-initAudio();buttonSound();
-const code=exportSaveCode(),ta=$("saveCode");
-ta.value=code;ta.focus();ta.select();
-const done=()=>toast("存档码已复制");
-if(navigator.clipboard&&navigator.clipboard.writeText)
-navigator.clipboard.writeText(code).then(done).catch(()=>toast("长按复制存档码"));
-else toast("长按复制存档码");
+  initAudio();buttonSound();
+  const code=exportSaveCode(),ta=$("saveCode");
+  ta.value=code;ta.focus();ta.select();
+  try{ta.setSelectionRange(0,code.length);}catch(e){}
+  const done=()=>toast("存档码已复制，保存好别丢");
+  const fallback=()=>{ /* iOS 图标版 clipboard 可能被拒：选中后 execCommand 兜底，再不行长按复制 */
+    try{ta.focus();ta.select();ta.setSelectionRange(0,code.length);
+      if(document.execCommand&&document.execCommand("copy")){done();return;}}catch(e){}
+    toast("长按上面的存档码复制");
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText)
+    navigator.clipboard.writeText(code).then(done).catch(fallback);
+  else fallback();
 };
 $("importBtn").onclick=()=>{
-initAudio();
-const ta=$("saveCode");
-if(!importArmed){importArmed=true;$("importBtn").textContent="确认导入？会覆盖当前存档";buttonSound();
-setTimeout(()=>{importArmed=false;$("importBtn").textContent="导入存档码";},3200);return;}
-importArmed=false;$("importBtn").textContent="导入存档码";
-try{
-const obj=importSaveCode(ta.value);
-save=obj;if(save.difficulty!=="challenge")save.difficulty="normal";difficulty=save.difficulty;_boardCache=null;schedulePregen();migrateDifficulty();persist();
-document.body.classList.toggle("noCharAnim",!!save.reduceMotion);
-applySkin();updateCoins();updateTools();updateMuteIcon();checkAchievements();goHome();
-$("settingsOverlay").classList.remove("show");
-toast("导入成功");
-buttonSound();
-}catch(e){toast("存档码不对");}
+  initAudio();
+  const ta=$("saveCode"),btn=$("importBtn");
+  if(!importArmed||pendingImportCode!==ta.value){
+    /* 第一次点：先校验存档码，确认按钮写明会恢复到哪、覆盖当前进度 */
+    let obj;
+    try{obj=normalizeImportedSave(importSaveCode(ta.value));}
+    catch(e){toast("存档码不对，检查一下再粘贴");return;}
+    pendingImport=obj;pendingImportCode=ta.value;importArmed=true;
+    btn.textContent="确认覆盖当前进度？恢复到第"+(obj.clearedMax+1)+"关 · "+obj.coins+"金币";
+    buttonSound();
+    setTimeout(()=>{if(importArmed){importArmed=false;pendingImport=null;btn.textContent="导入存档码";}},6000);
+    return;
+  }
+  importArmed=false;btn.textContent="导入存档码";
+  try{
+    save=pendingImport||normalizeImportedSave(importSaveCode(ta.value));
+    pendingImport=null;pendingImportCode="";
+    difficulty=save.difficulty;_boardCache=null;schedulePregen();migrateDifficulty();persist();
+    document.body.classList.toggle("noCharAnim",!!save.reduceMotion);
+    applySkin();updateCoins();updateTools();updateMuteIcon();renderSettings();checkAchievements();goHome();
+    $("settingsOverlay").classList.remove("show");
+    toast("导入成功 · 第"+(save.clearedMax+1)+"关 · "+save.coins+"金币");
+    buttonSound();
+  }catch(e){toast("存档码不对，检查一下再粘贴");}
 };
 const CHAR_PHRASES=["糯！","再消一组嘛","星星键帽好软","蜂蜜分你一口","慢慢消，不急","你戳到我啦","攒个大组给我看","今天也要糯糯的"];
 let lastPokeAt=0,lastPhraseIdx=-1,charBubbleTimer=null;
