@@ -442,6 +442,25 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 #boardWrap{flex:0 0 auto;width:auto;max-width:100%;margin-top:10px;padding:8px}
 #tools{flex:none;margin-bottom:auto}
 #palette{bottom:calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + var(--appGap,0px) + 92px)}
+  /* ===== 叠层修复：主页与各面板是不透明完整一屏，游戏层完全隐藏 =====
+     overlay 背景改主题不透明渐变（原 rgba 紫色半透明遮罩会透出棋盘/HUD/道具栏/商店）；
+     不透明背景整屏盖住游戏层，棋盘/HUD/道具栏/商店一像素都不透；
+     去掉 overlay 淡入，切换瞬间干净无残影；长屏主页整组真居中，不再上移留底部大空白。 */
+  .overlay{background:var(--bg)}
+  .overlay.show{animation:none}
+  @media (min-height:820px){
+    #startOverlay{padding-bottom:calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + 10px)}
+  }
+
+  /* ===== 设置页难度切换 ===== */
+  .diffSeg{display:flex;gap:9px;margin-top:10px}
+  .diffOpt{flex:1;border:2.5px solid var(--track);background:var(--pill);border-radius:17px;padding:10px 6px 9px;font-family:inherit;cursor:pointer;color:var(--sub);display:flex;flex-direction:column;align-items:center;gap:2px;transition:transform .08s}
+  .diffOpt b{font-size:17px;font-weight:900;color:var(--ink)}
+  .diffOpt span{font-size:11.5px;font-weight:800;line-height:1.35}
+  .diffOpt:active{transform:translateY(2px)}
+  .diffOpt.on{border-color:#fe496c;background:linear-gradient(180deg,rgba(254,131,153,.22),rgba(254,172,47,.18));color:var(--ink);box-shadow:0 6px 16px rgba(254,73,108,.25)}
+  .diffOpt.on b{color:#e8335c}
+  .diffNote{margin-top:9px;font-size:12px;font-weight:700;color:var(--sub);line-height:1.5}
 </style>
 <div id="app">
 <div id="hud">
@@ -604,7 +623,15 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 <h2>设置</h2>
 <button class="closeBtn" data-close="settingsOverlay">‹ 返回</button>
 </div>
-<div class="setRow"><div><b>音效</b></div><button class="miniBtn" id="setSoundBtn">关掉</button></div>
+<div class="setRow" style="display:block">
+      <b>难度</b>
+      <div class="diffSeg">
+        <button class="diffOpt" id="diffNormal"><b>普通</b><span>每关 +2000<br>经典排布</span></button>
+        <button class="diffOpt" id="diffChallenge"><b>挑战</b><span>每关 +2300<br>排布更散，要攒组</span></button>
+      </div>
+      <p class="diffNote">切换保留关卡、金币和主题，目标按新难度重算；当前盘不变，下一盘生效。</p>
+    </div>
+    <div class="setRow"><div><b>音效</b></div><button class="miniBtn" id="setSoundBtn">关掉</button></div>
 <div class="setRow"><div><b>角色动画</b></div><button class="miniBtn" id="setAnimBtn">关掉</button></div>
 <div class="setRow"><div><b>玩法引导</b></div><button class="miniBtn" id="setGuideBtn">查看</button></div>
 <div class="setRow"><div><b>添加到主屏幕</b></div><button class="miniBtn" id="setA2hsBtn">看看</button></div>
@@ -616,7 +643,7 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 <button class="bigBtn alt" id="importBtn" style="font-size:15px">导入存档码</button>
 </div>
 </div>
-<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 经典排布</div>
+<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 挑战难度</div>
 </div>
 </div>
 <div class="overlay" id="shopOverlay">
@@ -928,8 +955,9 @@ return lv<=0?0:1000+2000*(lv-1);
 function thresholdV5(lv){
 return lv<=0?0:1000+2500*(lv-1);
 }
-function scoreThreshold(lv){
-return lv<=0?0:1000+2000*(lv-1);
+let difficulty="normal"; /* 普通=每关+2000经典排布；挑战=每关+2300强反聚集排布。存档 save.difficulty，旧存档无此字段默认普通 */
+function scoreThreshold(lv){ /* 累计总分目标：第1关1000，之后每关普通+2000/挑战+2300 */
+return lv<=0?0:1000+(difficulty==="challenge"?2300:2000)*(lv-1);
 }
 function migrateDifficulty(){
 if(save.diffVer===6)return;
@@ -972,6 +1000,8 @@ if(typeof save.title!=="string")save.title="";
 if(typeof save.seenTutorial!=="boolean")save.seenTutorial=false;
 if(typeof save.a2hsDismissed!=="boolean")save.a2hsDismissed=false;
 if(typeof save.reduceMotion!=="boolean")save.reduceMotion=false;
+if(save.difficulty!=="challenge")save.difficulty="normal"; /* 旧存档无难度字段默认普通，朋友不受影响 */
+difficulty=save.difficulty;
 migrateDifficulty();
 try{localStorage.setItem(SAVE_KEY,JSON.stringify(save));}catch(e){}
 function persist(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(save));}catch(e){}}
@@ -1531,16 +1561,89 @@ function genClassicColors(rng){
   }
   return best;
 }
+function challengeStats(cells){
+  let edges=0,diag=0;
+  for(let i=0;i<100;i++){const v=cells[i];if(v<0)continue;const x=i%10;
+    if(x<9&&cells[i+1]===v)edges++;
+    if(i<90&&cells[i+10]===v)edges++;
+    if(i<90&&x<9&&cells[i+11]===v)diag++;
+    if(i<90&&x>0&&cells[i+9]===v)diag++;}
+  const seen=new Uint8Array(100);let movable=0,singles=0,maxGroup=0,bigExcess=0;
+  const badCells=[];
+  for(let i=0;i<100;i++){if(seen[i]||cells[i]<0)continue;
+    const v=cells[i],stack=[i],g=[];seen[i]=1;
+    while(stack.length){const j=stack.pop();g.push(j);const x=j%10;
+      if(x<9&&!seen[j+1]&&cells[j+1]===v){seen[j+1]=1;stack.push(j+1);}
+      if(x>0&&!seen[j-1]&&cells[j-1]===v){seen[j-1]=1;stack.push(j-1);}
+      if(j<90&&!seen[j+10]&&cells[j+10]===v){seen[j+10]=1;stack.push(j+10);}
+      if(j>=10&&!seen[j-10]&&cells[j-10]===v){seen[j-10]=1;stack.push(j-10);}}
+    if(g.length>maxGroup)maxGroup=g.length;
+    if(g.length>=2){movable++;if(g.length>3){bigExcess+=g.length-3;badCells.push(...g);}}
+    else singles++;}
+  return{edges,diag,movable,singles,maxGroup,bigExcess,badCells};
+}
+function genChallengeColors(rng){
+  /* 挑战排布：强反聚集退火。同色相邻边29-32、开局最大组≤3、可消组≤18、孤颗≥52，
+     五色16-24颗总和100；同时奖励斜角同色相邻——同色被其他颜色隔开、斜着挨着，
+     要规划消除顺序，靠下落与整列左移把散开的同色合并成大组并压剩余；
+     随手消眼前小对会打散未来能合并的同色，尾盘剩满孤颗。
+     模拟校准（两步前瞻认真玩10%失误/乱点，挑战300-500盘、普通300-500盘）：
+     挑战认真均分约2511、剩余中位11，乱点均分约1356、剩余中位20；
+     普通经典认真约2611、剩余中位11，乱点约1488、剩余中位20。
+     生成约8000次退火迭代，预生成走空闲回调，不挡点按。 */
+  let counts=null;
+  for(let tries=0;tries<200&&!counts;tries++){
+    const c=[];
+    for(let i=0;i<5;i++)c.push(16+((rng()*9)|0));
+    let sum=c.reduce((a,b)=>a+b,0),guard=0;
+    while(sum!==100&&guard++<500){
+      const i=(rng()*5)|0;
+      if(sum<100&&c[i]<24){c[i]++;sum++;}
+      else if(sum>100&&c[i]>16){c[i]--;sum--;}
+    }
+    if(sum===100&&!c.every(x=>x===20))counts=c;
+  }
+  if(!counts)counts=[17,19,20,21,23];
+  const cells=[];
+  counts.forEach((n,c)=>{for(let i=0;i<n;i++)cells.push(c);});
+  for(let i=99;i>0;i--){const j=(rng()*(i+1))|0;[cells[i],cells[j]]=[cells[j],cells[i]];}
+  const LO=29,HI=32,DIAG_W=0.065,DIAG_TARGET=46;
+  const F=st=>6*Math.max(0,st.edges-HI)+3*Math.max(0,LO-st.edges)
+    +16*st.bigExcess+6*Math.max(0,st.movable-18)+3*Math.max(0,52-st.singles)
+    -DIAG_W*st.diag;
+  const ok=st=>st.edges>=LO&&st.edges<=HI&&st.bigExcess===0&&st.movable<=18&&st.singles>=52;
+  let st=challengeStats(cells),f=F(st);
+  let best=cells.slice(),bestF=ok(st)?f:1e9;
+  const ITERS=8000;
+  for(let it=0;it<ITERS;it++){
+    if(ok(st)&&st.diag>=DIAG_TARGET)break;
+    const T=2.0*(1-it/ITERS)+0.08;
+    let i;
+    if(st.badCells.length&&rng()<0.6)i=st.badCells[(rng()*st.badCells.length)|0];
+    else i=(rng()*100)|0;
+    const j=(rng()*100)|0;
+    if(cells[j]===cells[i])continue;
+    const tmp=cells[i];cells[i]=cells[j];cells[j]=tmp;
+    const st2=challengeStats(cells),f2=F(st2);
+    if(f2<=f||rng()<Math.exp(-(f2-f)/T)){st=st2;f=f2;
+      if(ok(st)&&f<bestF){bestF=f;best=cells.slice();}}
+    else{const tmp2=cells[i];cells[i]=cells[j];cells[j]=tmp2;}
+  }
+  return bestF<1e9?best:cells;
+}
+function genBoardForDifficulty(rng){
+  return difficulty==="challenge"?genChallengeColors(rng):genClassicColors(rng);
+}
 let _boardCache=null,_pregenScheduled=false;
 function schedulePregen(){
 if(_boardCache||_pregenScheduled)return;_pregenScheduled=true;
 const run=()=>{_pregenScheduled=false;
-if(!_boardCache)_boardCache=genClassicColors(mulberry32((Math.random()*4294967296)>>>0));};
+if(!_boardCache)_boardCache={diff:difficulty,cells:genBoardForDifficulty(mulberry32((Math.random()*4294967296)>>>0))};};
 if(window.requestIdleCallback)requestIdleCallback(run,{timeout:700});
 else setTimeout(run,60);
 }
 function newBoard(lv){
-const cells=_boardCache||genClassicColors(mulberry32((Math.random()*4294967296)>>>0));
+const cells=(_boardCache&&_boardCache.diff===difficulty)?_boardCache.cells:genBoardForDifficulty(mulberry32((Math.random()*4294967296)>>>0));
 _boardCache=null;schedulePregen();kickLoop();
 grid=Array.from({length:ROWS},()=>Array(COLS).fill(null));
 for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++)
@@ -3420,9 +3523,21 @@ $("a2hsClose").onclick=()=>{save.a2hsDismissed=true;persist();$("a2hsCard").styl
 function renderSettings(){
 $("setSoundBtn").textContent=save.muted?"打开":"关掉";
 $("setAnimBtn").textContent=save.reduceMotion?"打开":"关掉";
+$("diffNormal").classList.toggle("on",save.difficulty!=="challenge");
+$("diffChallenge").classList.toggle("on",save.difficulty==="challenge");
+}
+function setDifficulty(d){
+if(save.difficulty===d){renderSettings();return;}
+save.difficulty=d;difficulty=d;persist();
+_boardCache=null;schedulePregen(); /* 预生成盘按新难度重做；当前盘不中途换排布，下一盘生效。关卡/金币/主题/总分全保留，目标盈余按新难度公式重算，已通关不回退 */
+params=levelParams(level);updateHUD();updateStartMeta();renderSettings();
+buttonSound();
+toast(d==="challenge"?"挑战难度 · 下一盘生效":"普通难度 · 下一盘生效");
 }
 function openSettings(){initAudio();buttonSound();renderSettings();$("settingsOverlay").classList.add("show");}
 $("settingsBtn").onclick=openSettings;
+$("diffNormal").onclick=()=>{initAudio();setDifficulty("normal");};
+$("diffChallenge").onclick=()=>{initAudio();setDifficulty("challenge");};
 $("setSoundBtn").onclick=()=>{$("muteBtn").click();renderSettings();};
 $("setAnimBtn").onclick=()=>{
 save.reduceMotion=!save.reduceMotion;persist();
@@ -3464,7 +3579,7 @@ setTimeout(()=>{importArmed=false;$("importBtn").textContent="导入存档码";}
 importArmed=false;$("importBtn").textContent="导入存档码";
 try{
 const obj=importSaveCode(ta.value);
-save=obj;migrateDifficulty();persist();
+save=obj;if(save.difficulty!=="challenge")save.difficulty="normal";difficulty=save.difficulty;_boardCache=null;schedulePregen();migrateDifficulty();persist();
 document.body.classList.toggle("noCharAnim",!!save.reduceMotion);
 applySkin();updateCoins();updateTools();updateMuteIcon();checkAchievements();goHome();
 $("settingsOverlay").classList.remove("show");
@@ -3563,7 +3678,7 @@ get pendingSounds(){return pendingSounds.length;},get decodeFailed(){return deco
 get standalone(){return isStandalone();},get audioContext(){return AC;},initAudio,buttonSound,playSwitch,failSound,
 audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,webAudioBroken,waAdvanced,audioGen,resumeGrace:inResumeGrace(),standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted,needsRecovery:audioNeedsRecovery,rebuilds:audioRebuilds,cachedSamples:Object.keys(sampleDataCache).length,masterGain:master?master.gain.value:null,currentTime:AC?AC.currentTime:null}),
 get coins(){return save.coins;},get totalScore(){return save.totalScore;},get clearedMax(){return save.clearedMax;},get campaign(){return campaign;},get levelElim(){return levelElim;},get levelStartScore(){return levelStartScore;},get inv(){return save.inv;},get unlocked(){return save.unlocked;},get skin(){return save.skin;},get pack(){return save.pack;},
-remaining:remainingCount,hasMoves,groupAt,levelParams,genBoardColors,genClassicColors,mulberry32,boardStats,GLYPHS,scoreThreshold,remainingBonus,settleLevel,
+remaining:remainingCount,hasMoves,groupAt,levelParams,genBoardColors,genClassicColors,genChallengeColors,setDifficulty,mulberry32,boardStats,GLYPHS,scoreThreshold,remainingBonus,settleLevel,get difficulty(){return difficulty;},
 cellCenter:(col,row)=>{const r=canvas.getBoundingClientRect();return{x:r.left+(col+0.5)*cell,y:r.top+(row+0.5)*cell};},
 colors:()=>grid.map(r=>r.map(t=>t?t.c:-1)),
 start:(lv)=>{initAudio();$("startOverlay").classList.remove("show");startLevel(lv||1);},
