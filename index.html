@@ -616,6 +616,7 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 <button class="bigBtn alt" id="importBtn" style="font-size:15px">导入存档码</button>
 </div>
 </div>
+<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 经典排布</div>
 </div>
 </div>
 <div class="overlay" id="shopOverlay">
@@ -1500,65 +1501,35 @@ if(penalty<bestPenalty){bestPenalty=penalty;best=cells;}
 return best;
 }
 function genClassicColors(rng){
-let counts=null;
-for(let tries=0;tries<200&&!counts;tries++){
-const w=[];
-for(let i=0;i<5;i++){let s=0;for(let k=0;k<12;k++)s+=-Math.log(1-rng());w.push(s);}
-const tot=w.reduce((a,b)=>a+b,0);
-const c=w.map(x=>Math.max(12,Math.min(28,Math.round(x/tot*100))));
-let sum=c.reduce((a,b)=>a+b,0),guard=0;
-while(sum!==100&&guard++<500){
-const i=(rng()*5)|0;
-if(sum<100&&c[i]<28){c[i]++;sum++;}
-else if(sum>100&&c[i]>12){c[i]--;sum--;}
-}
-if(sum===100&&!c.every(x=>x===20))counts=c;
-}
-if(!counts)counts=[15,18,20,22,25];
-const cells=[];
-counts.forEach((n,c)=>{for(let i=0;i<n;i++)cells.push(c);});
-for(let i=99;i>0;i--){const j=(rng()*(i+1))|0;[cells[i],cells[j]]=[cells[j],cells[i]];}
-const targetEdges=37+((rng()*3)|0);
-const edgeAt=(arr,i)=>{let e=0;const v=arr[i],x=i%10;
-if(x<9&&arr[i+1]===v)e++;if(x>0&&arr[i-1]===v)e++;
-if(i<90&&arr[i+10]===v)e++;if(i>=10&&arr[i-10]===v)e++;return e;};
-const penalty=st=>Math.max(0,st.maxGroup-4)*60
-+Math.max(0,18-st.movable)*8+Math.max(0,st.movable-30)*4;
-let st=boardStats(cells),edges=st.edges,pen=penalty(st);
-let curObj=Math.abs(edges-targetEdges)*2+pen;
-let best=cells.slice(),bestObj=curObj;
-const iters=2200;
-for(let it=0;it<iters;it++){
-const T=2.2*(1-it/iters)+0.05;
-const i=(rng()*100)|0,j=(rng()*100)|0;
-if(i===j||cells[i]===cells[j])continue;
-const before=edgeAt(cells,i)+edgeAt(cells,j);
-const tmp=cells[i];cells[i]=cells[j];cells[j]=tmp;
-const newEdges=edges+(edgeAt(cells,i)+edgeAt(cells,j)-before);
-if(it%50===49){st=boardStats(cells);pen=penalty(st);}
-const obj=Math.abs(newEdges-targetEdges)*2+pen;
-if(obj<=curObj||rng()<Math.exp(-(obj-curObj)/T)){
-edges=newEdges;curObj=obj;
-if(obj<bestObj){
-const s2=boardStats(cells),trueObj=Math.abs(s2.edges-targetEdges)*2+penalty(s2);
-if(trueObj<bestObj){bestObj=trueObj;best=cells.slice();}
-pen=penalty(s2);curObj=Math.abs(edges-targetEdges)*2+pen;
-}
-}else{const t2=cells[i];cells[i]=cells[j];cells[j]=t2;}
-}
-const bs=boardStats(best);
-if(bs.maxGroup>4||bs.movable<18||bs.movable>30||Math.abs(bs.edges-targetEdges)>2){
-const cur=best.slice();let curO=Math.abs(bs.edges-targetEdges)*2+penalty(bs);
-for(let it=0;it<600;it++){
-const i=(rng()*100)|0,j=(rng()*100)|0;
-if(i===j||cur[i]===cur[j])continue;
-const tmp=cur[i];cur[i]=cur[j];cur[j]=tmp;
-const s2=boardStats(cur),o=Math.abs(s2.edges-targetEdges)*2+penalty(s2);
-if(o<=curO||rng()<0.02){curO=o;if(o<bestObj){bestObj=o;best=cur.slice();}}
-else{const t2=cur[i];cur[i]=cur[j];cur[j]=t2;}
-}
-}
-return best;
+  /* 经典消灭星星排布：每色16-24颗波动均分（总和100）+ Fisher-Yates 完全打散，
+     不人为压最大组/凑边数。自然形成少量成团大组 + 大量孤颗/小对，
+     难度来自规划消除顺序、靠下落与整列左移合并同色、压剩余颗数。
+     仅重抽极端盘：开局最大组>10 或可消组<8。每关/失败重闯随机新盘，
+     每日挑战走 genBoardColors 不变。 */
+  let best=null,bestBad=1e9;
+  for(let attempt=0;attempt<40;attempt++){
+    let counts=null;
+    for(let tries=0;tries<200&&!counts;tries++){
+      const c=[];
+      for(let i=0;i<5;i++)c.push(16+((rng()*9)|0));
+      let sum=c.reduce((a,b)=>a+b,0),guard=0;
+      while(sum!==100&&guard++<500){
+        const i=(rng()*5)|0;
+        if(sum<100&&c[i]<24){c[i]++;sum++;}
+        else if(sum>100&&c[i]>16){c[i]--;sum--;}
+      }
+      if(sum===100&&!c.every(x=>x===20))counts=c;
+    }
+    if(!counts)counts=[17,19,20,21,23];
+    const cells=[];
+    counts.forEach((n,c)=>{for(let i=0;i<n;i++)cells.push(c);});
+    for(let i=99;i>0;i--){const j=(rng()*(i+1))|0;[cells[i],cells[j]]=[cells[j],cells[i]];}
+    const st=boardStats(cells);
+    const bad=Math.max(0,st.maxGroup-10)*10+Math.max(0,8-st.movable)*10;
+    if(bad===0)return cells;
+    if(bad<bestBad){bestBad=bad;best=cells;}
+  }
+  return best;
 }
 let _boardCache=null,_pregenScheduled=false;
 function schedulePregen(){
