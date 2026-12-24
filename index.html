@@ -1051,6 +1051,18 @@ let decodeQueue=[],decodeRunning=false,activeVoices=0;
 let failedDecodes=[];          /* 重试耗尽的采样，下一次手势捡回来再试 */
 let pendingSounds=[];          /* 没解好 / context 没 running 时排队补播的声音 */
 const PENDING_FRESH_MS=3000;   /* 排队超过这个时长就丢弃，避免回来时旧声齐爆 */
+/* 前后台生命周期：切后台清队列、切回不补播旧声、恢复期绝不走 HTMLAudio
+   媒体通道（灵动岛闪一阵的病根：后台积压的排队/延迟声音在回前台时
+   补播并触发兜底）。audioGen 每次前后台切换递增，旧代声音一律丢弃；
+   回前台后 300ms 恢复窗内，非当前手势触发的声音直接丢弃。 */
+let audioGen=0,lastGestureAt=-1e9,visibleAt=0,resumeGraceUntil=0,wasHidden=false,recoveringUntil=0;
+function audioRecoveringNow(){return performance.now()<recoveringUntil;}
+function inResumeGrace(){return performance.now()<resumeGraceUntil;}
+function gestureRecent(ms){return performance.now()-lastGestureAt<(ms||1500);}
+function clearPendingSounds(){
+  pendingSounds.forEach(p=>{p.done=true;if(p._timer)clearTimeout(p._timer);});
+  pendingSounds=[];
+}
 function setAudioSessionPlayback(){
   try{
     if(navigator.audioSession&&navigator.audioSession.type!=="playback")
@@ -1186,7 +1198,7 @@ function playSilentUnlock(){
   }catch(e){}
 }
 function resumeAudio(){
-  if(!AC)return;
+  if(!AC||document.hidden)return; /* 后台不跟系统抢恢复，回前台再静默 resume */
   setAudioSessionPlayback();
   if(AC.state==="running"){audioUnlocked=true;return;}
   if(typeof noteAudioResume==="function")noteAudioResume();
@@ -1224,8 +1236,8 @@ function initAudio(){
       if(typeof noteAudioResume==="function")noteAudioResume(true);
       if(AC.addEventListener)AC.addEventListener("statechange",()=>{
         if(!AC)return;
-        if(AC.state==="running"){audioUnlocked=true;if(typeof noteAudioResume==="function")noteAudioResume();flushPendingSounds();}
-        else{audioUnlocked=false;resumeAudio();}
+        if(AC.state==="running"){audioUnlocked=true;recoveringUntil=0;if(typeof noteAudioResume==="function")noteAudioResume();flushPendingSounds();}
+        else{audioUnlocked=false;if(document.hidden)clearPendingSounds();else resumeAudio();}
         updateSampleState();
       });
     }catch(e){AC=null;master=null;return;}
@@ -1262,9 +1274,9 @@ let fallbackPlays=0,htmlUnlockedCount=0,htmlSrcSets=0,htmlSrcResets=0,htmlUnlock
 let webAudioBroken=false,waFirstTime=-1,waSeenTime=-1,waSeenWall=0,waAdvanced=false,audioInitAt=0;
 const SILENT_WAV="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
 let _msClearedAt=0;
-function clearMediaSession(){
+function clearMediaSession(force){
   const now=performance.now();
-  if(now-_msClearedAt<800)return;_msClearedAt=now;
+  if(!force&&now-_msClearedAt<800)return;_msClearedAt=now;
   try{const ms=navigator.mediaSession;if(!ms)return;
     ms.metadata=null;ms.playbackState="none";
     ["play","pause","stop","previoustrack","nexttrack","seekbackward","seekforward","seekto"]
@@ -1277,13 +1289,15 @@ function noteAudioResume(reset){
   waSeenTime=AC.currentTime;waSeenWall=performance.now();
 }
 function webAudioHealthy(){
-  if(!AC||AC.state!=="running")return false;
+  if(!AC||AC.state!=="running"||document.hidden)return false;
   const t=AC.currentTime,now=performance.now();
   if(waFirstTime<0)waFirstTime=t;
   if(!waAdvanced&&t-waFirstTime>0.02){waAdvanced=true;
     if(pendingSounds.length)setTimeout(flushPendingSounds,0);}
-  if(t>waSeenTime+0.001){waSeenTime=t;waSeenWall=now;if(waAdvanced)webAudioBroken=false;}
-  else if(waAdvanced&&now-waSeenWall>350)webAudioBroken=true;
+  if(t>waSeenTime+0.001){waSeenTime=t;waSeenWall=now;if(waAdvanced){webAudioBroken=false;recoveringUntil=0;}}
+  /* 后台期间 currentTime 冻结、墙钟照走，回前台不能因此误判 WebAudio
+     坏掉去走 HTMLAudio 媒体通道：恢复窗内不判坏，窗后仍冻结才判 */
+  else if(waAdvanced&&!inResumeGrace()&&now-waSeenWall>350)webAudioBroken=true;
   return waAdvanced&&!webAudioBroken;
 }
 let sessionEl=null,sessionUnlocked=false;
@@ -1349,7 +1363,9 @@ function schedulePrewarm(){
 }
 function unlockFallbackPool(){
   /* 仅兜底模式调用：手势内把已预置元素静默解锁一遍，之后琶音
-     setTimeout 播放才不被 iOS 拦；WebAudio 健康时永不走到这里 */
+     setTimeout 播放才不被 iOS 拦；WebAudio 健康时永不走到这里。
+     前后台硬门：后台/恢复期/无当前手势时绝不碰媒体通道 */
+  if(document.hidden||audioRecoveringNow()||!gestureRecent(2000))return;
   setAudioSessionPlayback();clearMediaSession();
   prewarmFallbackSamples();
   sampleEls.forEach(entry=>entry.els.forEach(el=>{
@@ -1365,7 +1381,9 @@ function unlockFallbackPool(){
   }));
 }
 function playFallbackSound(p){
-  if(save.muted)return;
+  /* 媒体通道最后一道门：后台、旧代积压、恢复期一律不播，不闪灵动岛 */
+  if(save.muted||document.hidden||audioRecoveringNow())return;
+  if(p.gen!=null&&p.gen!==audioGen)return;
   const o=p.opt,s=SAMPLES[o._bank];if(!s)return;
   const arr=o.kind==="up"?s.up:s.down;
   let kind=o.kind==="up"?"up":"down",idx=0,b64=null;
@@ -1390,14 +1408,17 @@ function playFallbackSound(p){
   }catch(e){}
 }
 function playHtmlSound(colorIdx,opt){
-  /* HTMLAudio 兜底直达：delay/at 换算成毫秒间隔，琶音/失败下行不乱序 */
+  /* HTMLAudio 兜底直达：delay/at 换算成毫秒间隔，琶音/失败下行不乱序。
+     只允许 WebAudio 确认坏掉且当前手势链内触发；切后台回来的一阵
+     （恢复期/无手势）直接丢弃，禁止走媒体通道闪灵动岛 */
+  if(document.hidden||audioRecoveringNow()||!gestureRecent(2000))return;
   if(webAudioBroken)unlockFallbackPool();
   let delay=0;
   if(opt.delay!=null)delay=opt.delay;
   else if(opt.at!=null)delay=AC?Math.max(0,(opt.at-AC.currentTime)*1000):0;
   delay=Math.min(Math.max(0,delay),3000);
-  const entry={colorIdx,opt,delay,since:performance.now(),done:true};
-  if(delay>1)setTimeout(()=>playFallbackSound(entry),delay);
+  const entry={colorIdx,opt,delay,since:performance.now(),done:true,gen:audioGen};
+  if(delay>1)setTimeout(()=>{if(entry.gen===audioGen)playFallbackSound(entry);},delay);
   else playFallbackSound(entry);
 }
 function queuePendingSound(colorIdx,opt,since){
@@ -1406,27 +1427,34 @@ function queuePendingSound(colorIdx,opt,since){
   if(opt.delay!=null)delay=opt.delay;
   else if(opt.at!=null)delay=AC?(opt.at>AC.currentTime?(opt.at-AC.currentTime)*1000:0):opt.at*1000;
   const copy=Object.assign({},opt);delete copy.at;delete copy.delay;
-  const entry={colorIdx,opt:copy,delay,since:since||performance.now(),done:false};
+  const nowQ=performance.now();
+  /* 回前台 2 秒内、context 还没恢复健康时排队的声音：只给 300ms 等
+     WebAudio，超时直接丢弃，绝不转 HTMLAudio 媒体通道闪灵动岛 */
+  const dropIfSlow=visibleAt>0&&nowQ-visibleAt<2000&&!(AC&&AC.state==="running"&&webAudioHealthy());
+  const entry={colorIdx,opt:copy,delay,since:since||nowQ,done:false,gen:audioGen,dropIfSlow};
   pendingSounds.push(entry);
-  /* 排队 450ms 还没被 WebAudio 播出（解码挂住/context 不恢复）就兜底播，
-     并标记 done，之后 flush 不会重复播同一声 */
-  setTimeout(()=>{
+  /* 排队超时还没被 WebAudio 播出（解码挂住/context 不恢复）就兜底播，
+     并标记 done，之后 flush 不会重复播同一声；旧代/后台/恢复期丢弃，
+     兜底只在当前手势链内触发 */
+  entry._timer=setTimeout(()=>{
     if(entry.done)return;
     const i=pendingSounds.indexOf(entry);if(i<0)return;
     pendingSounds.splice(i,1);entry.done=true;
-    if(performance.now()-entry.since<=PENDING_FRESH_MS){
+    if(entry.gen!==audioGen||document.hidden||entry.dropIfSlow)return;
+    if(performance.now()-entry.since<=PENDING_FRESH_MS&&gestureRecent(2000)){
       if(AC&&!webAudioHealthy())webAudioBroken=true;
       playFallbackSound(entry);
     }
-  },delay+450);
+  },delay+(dropIfSlow?300:450));
 }
 function flushPendingSounds(){
-  if(!AC||AC.state!=="running"||!pendingSounds.length)return;
+  if(!AC||AC.state!=="running"||!pendingSounds.length||document.hidden)return;
   if(!webAudioHealthy())return; /* currentTime 没推进就别把声音播进虚空，留给兜底计时器 */
   const now=performance.now(),queue=pendingSounds;
   pendingSounds=[];
   queue.forEach(p=>{
-    if(p.done)return;p.done=true;
+    if(p.done)return;p.done=true;if(p._timer)clearTimeout(p._timer);
+    if(p.gen!==audioGen)return; /* 切后台前的旧声绝不补播 */
     if(now-p.since>PENDING_FRESH_MS)return; /* 太旧的声音丢弃，不齐爆 */
     const opt=Object.assign({},p.opt,{at:AC.currentTime+0.01+p.delay/1000,_since:p.since});
     playSwitch(p.colorIdx,opt);
@@ -1434,7 +1462,10 @@ function flushPendingSounds(){
 }
 function playSwitch(colorIdx,opt){
   opt=opt||{};
-  if(save.muted)return;
+  if(save.muted||document.hidden)return; /* 后台不发声、不排队积压 */
+  /* 回前台恢复窗内，非当前手势的声音（后台积压的延迟琶音/动画定时器
+     补触发）直接丢弃；第一次点按的手势声正常走 WebAudio */
+  if(inResumeGrace()&&lastGestureAt<visibleAt)return;
   if(!AC)initAudio();
   const pack=opt.pack||curPack();
   let bank,bankName,mRate=1,mVol=1;
@@ -1533,16 +1564,42 @@ function hideComfort(){$("comfortBubble").style.display="none";}
    按钮……pointerdown/touchstart/click/keydown 全部 capture 抢先同步解锁，
    context 非 running 时每次手势都重试 resume + 静默 buffer */
 ["pointerdown","touchstart","click","keydown"].forEach(ev=>{
-  document.addEventListener(ev,initAudio,{capture:true,passive:true});
+  document.addEventListener(ev,()=>{lastGestureAt=performance.now();initAudio();},{capture:true,passive:true});
 });
 ["pointerdown","keydown"].forEach(ev=>{
   document.addEventListener(ev,()=>{if(typeof kickLoop==="function")kickLoop();},{capture:true,passive:true});
 });
-/* 切后台/锁屏/来电会把 context 打到 interrupted/suspended，
-   回到前台立刻尝试恢复（无手势时 resume 可能被拒，下一次点按会再重试） */
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&AC)resumeAudio();});
-window.addEventListener("pageshow",()=>{if(AC)resumeAudio();});
-window.addEventListener("focus",()=>{if(AC)resumeAudio();});
+/* 前后台生命周期（灵动岛闪一阵的修复）：
+   切后台/锁屏/来电会把 context 打到 interrupted/suspended，旧版排队与
+   延迟声音积压，回前台补播并触发 HTMLAudio 兜底媒体通道，灵动岛闪。
+   现在：hidden/pagehide 清空排队待播+取消其兜底定时器、暂停动画时钟、
+   停掉任何媒体元素；visible 只静默 resume WebAudio+清 mediaSession，
+   不补播任何旧声，恢复窗 300ms 内非手势声丢弃、排队声超时丢弃，
+   绝不为此走媒体通道。日常声音仍 WebAudio 一条路，与奶蛋一致。 */
+function onAudioHidden(){
+  if(wasHidden)return;wasHidden=true;audioGen++;
+  clearPendingSounds();
+  try{if(sessionEl&&!sessionEl.paused)sessionEl.pause();}catch(e){}
+  try{sampleEls.forEach(en=>en.els.forEach(el=>{if(!el.paused)el.pause();}));}catch(e){}
+  if(_prewarmTimer){clearTimeout(_prewarmTimer);_prewarmTimer=null;}
+  try{if(_loopTimer){clearTimeout(_loopTimer);_loopTimer=null;}}catch(e){} /* 暂停动画时钟，不积压帧 */
+  clearMediaSession(true);
+}
+function onAudioVisible(){
+  if(!wasHidden)return;wasHidden=false;audioGen++;
+  clearPendingSounds(); /* 不补播任何旧声音 */
+  visibleAt=performance.now();resumeGraceUntil=visibleAt+300;recoveringUntil=visibleAt+300;
+  webAudioBroken=false; /* 后台冻结不算坏，恢复窗后仍冻结才重新判 */
+  if(typeof noteAudioResume==="function")noteAudioResume(); /* 墙钟基准重置，不误判 */
+  clearMediaSession(true);
+  try{lastFrame=performance.now();}catch(e){} /* 动画时钟从现在走，不补帧 */
+  if(typeof kickLoop==="function")kickLoop();
+  if(AC)resumeAudio(); /* 只静默 resume WebAudio；无手势被拒则下次点按再试 */
+}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)onAudioHidden();else onAudioVisible();});
+window.addEventListener("pagehide",onAudioHidden);
+window.addEventListener("pageshow",onAudioVisible);
+window.addEventListener("focus",onAudioVisible);
 
 /* ============ 游戏状态 ============ */
 let grid=[],level=1,score=0,mode="start",params=levelParams(1);
@@ -3749,7 +3806,7 @@ window.__game={
   get audioState(){return AC?AC.state:"none";},get audioUnlocked(){return audioUnlocked;},
   get pendingSounds(){return pendingSounds.length;},get decodeFailed(){return decodeFailed;},
   get standalone(){return isStandalone();},get audioContext(){return AC;},initAudio,buttonSound,playSwitch,failSound,
-  audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,fallbackPlays,htmlUnlocked:htmlUnlockedCount,htmlUnlockPlays,htmlSrcSets,htmlSrcResets,htmlPool:sampleEls.size,webAudioBroken,waAdvanced,standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
+  audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,fallbackPlays,htmlUnlocked:htmlUnlockedCount,htmlUnlockPlays,htmlSrcSets,htmlSrcResets,htmlPool:sampleEls.size,webAudioBroken,waAdvanced,audioGen,resumeGrace:inResumeGrace(),standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
   get coins(){return save.coins;},get totalScore(){return save.totalScore;},get clearedMax(){return save.clearedMax;},get campaign(){return campaign;},get levelElim(){return levelElim;},get levelStartScore(){return levelStartScore;},get inv(){return save.inv;},get unlocked(){return save.unlocked;},get skin(){return save.skin;},get pack(){return save.pack;},
   remaining:remainingCount,hasMoves,groupAt,levelParams,genBoardColors,genClassicColors,mulberry32,boardStats,GLYPHS,scoreThreshold,remainingBonus,settleLevel,
   cellCenter:(col,row)=>{const r=canvas.getBoundingClientRect();return{x:r.left+(col+0.5)*cell,y:r.top+(row+0.5)*cell};},
