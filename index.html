@@ -999,6 +999,9 @@ let failedDecodes=[];
 let pendingSounds=[];
 const PENDING_FRESH_MS=3000;
 let audioGen=0,lastGestureAt=-1e9,visibleAt=0,resumeGraceUntil=0,wasHidden=false,recoveringUntil=0;
+let audioNeedsRecovery=false,audioRebuilds=0,lastAudioRebuildAt=-1e9,recoveryRebuildUsed=false;
+let probeTimer=null,probeCtx=null,probeBaseTime=0,probeArmedByGesture=false,visibleCtxTime=null,flushRetryTimer=null;
+const sampleDataCache={}; /* 已取得的原始采样字节：context 重建时直接重解码，不重复下载 */
 function audioRecoveringNow(){return performance.now()<recoveringUntil;}
 function inResumeGrace(){return performance.now()<resumeGraceUntil;}
 function gestureRecent(ms){return performance.now()-lastGestureAt<(ms||1500);}
@@ -1032,11 +1035,13 @@ return q;
 }
 let decodeInFlight=0;const decodeInFlightKeys=new Set();
 function decodeOne(it){
+const ctx=AC;if(!ctx)return;
 decodeInFlightKeys.add(it.sw+"|"+it.kind+"|"+it.idx);
 let settled=false;
 decodeInFlight++;
 const watchdog=setTimeout(()=>{ if(!settled)bad(true); },4000);
 const ok=buf=>{
+if(ctx!==AC)return; /* 旧 context 的迟到解码不写新 buffers */
 clearTimeout(watchdog);
 const slot=it.kind==="space"?buffers[it.sw].space:buffers[it.sw][it.kind][it.idx];
 if(!slot){
@@ -1048,6 +1053,7 @@ if(!settled){settled=true;decodeInFlight--;decodeInFlightKeys.delete(it.sw+"|"+i
 flushPendingSounds();
 };
 const bad=(hung)=>{
+if(ctx!==AC)return;
 if(settled)return;settled=true;clearTimeout(watchdog);decodeInFlight--;decodeInFlightKeys.delete(it.sw+"|"+it.kind+"|"+it.idx);
 it.tries++;lastDecodeFailAt=performance.now();
 const slot=it.kind==="space"?buffers[it.sw].space:buffers[it.sw][it.kind][it.idx];
@@ -1060,13 +1066,14 @@ decodeFailed++;failedDecodes.push(it);updateSampleState();
 scheduleDecode(true);
 };
 try{
-fetch(it.b64).then(r=>{if(!r.ok)throw new Error(r.status);return r.arrayBuffer();})
-.then(buf=>{const pr=AC.decodeAudioData(buf,ok,bad);if(pr&&pr.then)pr.then(ok,bad);})
+const cacheKey=it.sw+"|"+it.kind+"|"+it.idx,cached=sampleDataCache[cacheKey];
+const rawP=cached?Promise.resolve(cached):fetch(it.b64).then(r=>{if(!r.ok)throw new Error(r.status);return r.arrayBuffer();}).then(buf=>{sampleDataCache[cacheKey]=buf;return buf;});
+rawP.then(buf=>{if(ctx!==AC)return;const pr=ctx.decodeAudioData(buf.slice(0),ok,bad);if(pr&&pr.then)pr.then(ok,bad);})
 .catch(()=>bad());
 }catch(e){bad();}
 }
 function scheduleDecode(urgent){
-if(!AC)return;
+if(!AC||AC.state==="closed")return;
 while(decodeInFlight<6&&decodeQueue.length)
 decodeOne(decodeQueue.shift());
 }
@@ -1105,9 +1112,10 @@ if(master)master.gain.value=save.muted?0:0.95;
 resumeAudio();
 ensurePackDecoded(curPack());
 }
-function playSilentUnlock(){
+function playSilentUnlock(force){
+  if(!AC||AC.state==="closed")return;
 const now=performance.now();
-if(now-lastSilentUnlockAt<250)return;
+if(now-lastSilentUnlockAt<(force?60:250))return;
 lastSilentUnlockAt=now;
 try{
 const src=AC.createBufferSource();
@@ -1117,55 +1125,118 @@ src.start(0);
 silentUnlockPlays++;
 }catch(e){}
 }
-function resumeAudio(){
-if(!AC||document.hidden)return;
-setAudioSessionPlayback();
-if(AC.state==="running"){audioUnlocked=true;return;}
-if(typeof noteAudioResume==="function")noteAudioResume();
-try{
-const p=AC.resume();
-if(p&&p.then)p.then(()=>{
-if(AC&&AC.state==="running"){audioUnlocked=true;scheduleDecode(true);flushPendingSounds();}
-},()=>{});
-}catch(e){}
-playSilentUnlock();
+function restoreMasterGain(){if(master)master.gain.value=save.muted?0:0.95;}
+function retryFailedDecodes(){
+  if(failedDecodes.length&&performance.now()-lastDecodeFailAt>2000){
+    failedDecodes.forEach(it=>{it.tries=0;it.prio=true;decodeQueue.unshift(it);});
+    decodeFailed=Math.max(0,decodeFailed-failedDecodes.length);
+    failedDecodes=[];
+  }
+}
+function createAudioContext(){
+  const ctx=new (window.AudioContext||window.webkitAudioContext)();
+  AC=ctx;
+  master=AC.createGain();restoreMasterGain();
+  const comp=AC.createDynamicsCompressor();comp.threshold.value=-16;comp.ratio.value=6;
+  master.connect(comp);comp.connect(AC.destination);
+  Object.keys(SAMPLES).forEach(sw=>{buffers[sw]={down:[],up:[],space:null};});
+  decodedCount=0;decodeFailed=0;failedDecodes=[];decodeInFlight=0;decodeInFlightKeys.clear();activeVoices=0;
+  decodeQueue=buildDecodeQueue(); /* 当前音效包五色必需采样在队首，优先重解码 */
+  audioInitAt=performance.now();audioUnlocked=false;
+  if(typeof noteAudioResume==="function")noteAudioResume(true);
+  if(AC.addEventListener)AC.addEventListener("statechange",()=>{
+    if(AC!==ctx)return; /* 已被替换的旧 context 事件不许干扰新 context */
+    if(ctx.state==="running"){recoveringUntil=0;if(typeof noteAudioResume==="function")noteAudioResume();scheduleRecoveryProbe(false);flushPendingSounds();}
+    else{audioUnlocked=false;audioNeedsRecovery=true;
+      if(document.hidden)clearPendingSounds();else resumeAudio(false);}
+    updateSampleState();
+  });
+  return ctx;
+}
+function scheduleRecoveryProbe(byGesture){
+  if(!AC||document.hidden)return;
+  if(probeTimer&&probeCtx===AC){if(byGesture)probeArmedByGesture=true;return;}
+  if(probeTimer)clearTimeout(probeTimer);
+  probeCtx=AC;probeBaseTime=AC.currentTime;probeArmedByGesture=!!byGesture;
+  probeTimer=setTimeout(()=>{
+    probeTimer=null;
+    if(document.hidden||!AC||AC!==probeCtx)return;
+    if(AC.state==="running"&&AC.currentTime>probeBaseTime+0.02){
+      audioNeedsRecovery=false;recoveryRebuildUsed=false;audioUnlocked=true;webAudioBroken=false;recoveringUntil=0;waAdvanced=true;
+      restoreMasterGain();scheduleDecode(true);flushPendingSounds();return;
+    }
+    if(!audioNeedsRecovery)return;
+    /* resume 后仍 interrupted/suspended 或 currentTime 冻结 = 僵死 context：
+       手势触发的探针才重建（每轮恢复最多一次防循环），非手势探针留给下一次点按在手势内处理 */
+    if(probeArmedByGesture&&!recoveryRebuildUsed){recoveryRebuildUsed=true;rebuildAudioContext();}
+  },500);
+}
+function rebuildAudioContext(){
+  const now=performance.now();
+  if(now-lastAudioRebuildAt<800&&AC&&AC.state!=="closed")return false;
+  lastAudioRebuildAt=now;audioRebuilds++;
+  const old=AC;AC=null;master=null;audioUnlocked=false;
+  if(probeTimer){clearTimeout(probeTimer);probeTimer=null;}
+  if(old&&old.state!=="closed"){try{const p=old.close();if(p&&p.catch)p.catch(()=>{});}catch(e){}}
+  try{createAudioContext();}catch(e){AC=null;master=null;audioNeedsRecovery=true;return false;}
+  audioNeedsRecovery=true; /* 新 context 确认 currentTime 推进前仍算恢复中，排队声不丢 */
+  extendPendingForRecovery();
+  resumeAudio(true); /* 同步 resume + 静默 buffer；采样用缓存字节重解码，不重复下载 */
+  scheduleDecode(true);updateSampleState();
+  return true;
+}
+function resumeAudio(force){
+  if(document.hidden)return;
+  setAudioSessionPlayback();
+  if(!AC)return;
+  if(AC.state==="closed"){rebuildAudioContext();return;}
+  restoreMasterGain();
+  if(AC.state==="running"){
+    playSilentUnlock(audioNeedsRecovery||!audioUnlocked);
+    if(audioNeedsRecovery)scheduleRecoveryProbe(!!force);
+    else audioUnlocked=true;
+    return;
+  }
+  /* suspended / interrupted：必须在手势栈内同步 resume 并播静默 buffer 解锁 */
+  audioNeedsRecovery=true;
+  if(typeof noteAudioResume==="function")noteAudioResume();
+  try{
+    const ctx=AC,p=AC.resume();
+    if(p&&p.then)p.then(()=>{
+      if(AC!==ctx)return;
+      if(ctx.state==="running"){restoreMasterGain();scheduleDecode(true);scheduleRecoveryProbe(!!force);flushPendingSounds();}
+    },()=>{if(AC===ctx)audioNeedsRecovery=true;});
+  }catch(e){audioNeedsRecovery=true;}
+  playSilentUnlock(true);
+  scheduleRecoveryProbe(!!force);
 }
 function initAudio(){
-if(AC&&AC.state==="running"&&!decodeQueue.length&&!failedDecodes.length){
-audioUnlocked=true;
-const gv=save.muted?0:0.95;
-if(master&&master.gain.value!==gv)master.gain.value=gv;
-flushPendingSounds();
-return;
-}
-setAudioSessionPlayback();
-if(!AC){
-try{
-AC=new (window.AudioContext||window.webkitAudioContext)();
-master=AC.createGain();master.gain.value=save.muted?0:0.95;
-const comp=AC.createDynamicsCompressor();comp.threshold.value=-16;comp.ratio.value=6;
-master.connect(comp);comp.connect(AC.destination);
-Object.keys(SAMPLES).forEach(sw=>{buffers[sw]={down:[],up:[],space:null};});
-decodeQueue=buildDecodeQueue();
-audioInitAt=performance.now();
-if(typeof noteAudioResume==="function")noteAudioResume(true);
-if(AC.addEventListener)AC.addEventListener("statechange",()=>{
-if(!AC)return;
-if(AC.state==="running"){audioUnlocked=true;recoveringUntil=0;if(typeof noteAudioResume==="function")noteAudioResume();flushPendingSounds();}
-else{audioUnlocked=false;if(document.hidden)clearPendingSounds();else resumeAudio();}
-updateSampleState();
-});
-}catch(e){AC=null;master=null;return;}
-}
-resumeAudio();
-if(master)master.gain.value=save.muted?0:0.95;
-if(failedDecodes.length&&performance.now()-lastDecodeFailAt>2000){
-failedDecodes.forEach(it=>{it.tries=0;it.prio=true;decodeQueue.unshift(it);});
-decodeFailed=Math.max(0,decodeFailed-failedDecodes.length);
-failedDecodes=[];
-}
-scheduleDecode(true);
-updateSampleState();
+  const inGesture=gestureRecent(1200);
+  if(AC&&AC.state==="closed"){rebuildAudioContext();return;}
+  if(AC&&audioNeedsRecovery){
+    restoreMasterGain(); /* 静音标记只认 save.muted，恢复不误置 */
+    /* 回前台后第一次点按：running 但 currentTime 自回前台起没推进 = 僵死，手势内直接重建 */
+    if(inGesture&&AC.state==="running"&&visibleCtxTime!=null&&AC.currentTime<=visibleCtxTime+0.001&&performance.now()-visibleAt>350){
+      recoveryRebuildUsed=true;rebuildAudioContext();return;
+    }
+    if(inGesture&&webAudioBroken){recoveryRebuildUsed=true;rebuildAudioContext();return;}
+    resumeAudio(inGesture);
+    retryFailedDecodes();
+    scheduleDecode(true);updateSampleState();return;
+  }
+  if(AC&&AC.state==="running"&&!decodeQueue.length&&!failedDecodes.length){
+    if(inGesture&&webAudioBroken){audioNeedsRecovery=true;recoveryRebuildUsed=true;rebuildAudioContext();return;}
+    audioUnlocked=true;restoreMasterGain();flushPendingSounds();return;
+  }
+  setAudioSessionPlayback();
+  if(!AC){
+    try{createAudioContext();}catch(e){AC=null;master=null;return;}
+  }
+  resumeAudio(inGesture);
+  restoreMasterGain();
+  retryFailedDecodes();
+  scheduleDecode(true);
+  updateSampleState();
 }
 function updateSampleState(){
 const el=$("sampleState");
@@ -1183,40 +1254,49 @@ waSeenTime=AC.currentTime;waSeenWall=performance.now();
 function webAudioHealthy(){
 if(!AC||AC.state!=="running"||document.hidden)return false;
 const t=AC.currentTime,now=performance.now();
-if(waFirstTime<0)waFirstTime=t;
+if(waFirstTime<0){waFirstTime=t;if(t>0.05)waAdvanced=true;} /* currentTime 已越过 50ms 即证明在推进，不再多等一轮 */
 if(!waAdvanced&&t-waFirstTime>0.02){waAdvanced=true;
 if(pendingSounds.length)setTimeout(flushPendingSounds,0);}
 if(t>waSeenTime+0.001){waSeenTime=t;waSeenWall=now;if(waAdvanced){webAudioBroken=false;recoveringUntil=0;}}
 else if(waAdvanced&&!inResumeGrace()&&now-waSeenWall>350)webAudioBroken=true;
 return waAdvanced&&!webAudioBroken;
 }
+function armPendingTimer(entry,timeoutMs){
+  if(entry._timer)clearTimeout(entry._timer);
+  entry._timer=setTimeout(()=>{
+    if(entry.done)return;
+    if(entry.gen!==audioGen||document.hidden){
+      const i=pendingSounds.indexOf(entry);if(i>=0)pendingSounds.splice(i,1);
+      entry.done=true;return;
+    }
+    if(AC&&AC.state!=="running")resumeAudio(false);
+    flushPendingSounds();
+    if(!entry.done){ /* 仍没播出（context 没恢复/采样没解好）：丢弃，不积压、不转媒体通道 */
+      const i=pendingSounds.indexOf(entry);if(i>=0)pendingSounds.splice(i,1);
+      entry.done=true;
+    }
+  },timeoutMs);
+}
+function extendPendingForRecovery(){
+  pendingSounds.forEach(p=>{if(!p.done)armPendingTimer(p,1800+p.delay);});
+}
 function queuePendingSound(colorIdx,opt,since){
-if(pendingSounds.length>=28){const dropped=pendingSounds.shift();if(dropped)dropped.done=true;}
-let delay=0;
-if(opt.delay!=null)delay=opt.delay;
-else if(opt.at!=null)delay=AC?(opt.at>AC.currentTime?(opt.at-AC.currentTime)*1000:0):opt.at*1000;
-const copy=Object.assign({},opt);delete copy.at;delete copy.delay;
-const nowQ=performance.now();
-const dropIfSlow=visibleAt>0&&nowQ-visibleAt<2000&&!(AC&&AC.state==="running"&&webAudioHealthy());
-const entry={colorIdx,opt:copy,delay,since:since||nowQ,done:false,gen:audioGen,dropIfSlow};
-pendingSounds.push(entry);
-entry._timer=setTimeout(()=>{
-if(entry.done)return;
-if(entry.gen!==audioGen||document.hidden||entry.dropIfSlow){
-const i=pendingSounds.indexOf(entry);if(i>=0)pendingSounds.splice(i,1);
-entry.done=true;return;
-}
-if(AC&&AC.state!=="running")resumeAudio();
-flushPendingSounds();
-if(!entry.done){
-const i=pendingSounds.indexOf(entry);if(i>=0)pendingSounds.splice(i,1);
-entry.done=true;
-}
-},delay+(dropIfSlow?300:450));
+  if(pendingSounds.length>=28){const dropped=pendingSounds.shift();if(dropped)dropped.done=true;}
+  let delay=0;
+  if(opt.delay!=null)delay=opt.delay;
+  else if(opt.at!=null)delay=AC?(opt.at>AC.currentTime?(opt.at-AC.currentTime)*1000:0):opt.at*1000;
+  const copy=Object.assign({},opt);delete copy.at;delete copy.delay;
+  const nowQ=performance.now();
+  /* 恢复/重解码期间的声音短暂排队等 WebAudio（最多约 1.8 秒），超时丢弃，绝不转媒体通道 */
+  const recovering=audioNeedsRecovery||(visibleAt>0&&nowQ-visibleAt<2000&&!(AC&&AC.state==="running"&&webAudioHealthy()));
+  const entry={colorIdx,opt:copy,delay,since:since||nowQ,done:false,gen:audioGen};
+  pendingSounds.push(entry);
+  armPendingTimer(entry,delay+(recovering?1800:450));
 }
 function flushPendingSounds(){
 if(!AC||AC.state!=="running"||!pendingSounds.length||document.hidden)return;
-if(!webAudioHealthy())return;
+if(!webAudioHealthy()){if(!flushRetryTimer)flushRetryTimer=setTimeout(()=>{flushRetryTimer=null;flushPendingSounds();},80);return;}
+  audioNeedsRecovery=false;recoveryRebuildUsed=false;audioUnlocked=true;
 const now=performance.now(),queue=pendingSounds;
 pendingSounds=[];
 queue.forEach(p=>{
@@ -1231,7 +1311,7 @@ function playSwitch(colorIdx,opt){
 opt=opt||{};
 if(save.muted||document.hidden)return;
 if(inResumeGrace()&&lastGestureAt<visibleAt)return;
-if(!AC)initAudio();
+if(!AC||AC.state==="closed"||audioNeedsRecovery)initAudio();
 const pack=opt.pack||curPack();
 let bank,bankName,mRate=1,mVol=1;
 if(opt.sample){bankName=opt.sample;bank=buffers[opt.sample];}
@@ -1322,25 +1402,31 @@ document.addEventListener(ev,()=>{lastGestureAt=performance.now();initAudio();},
 document.addEventListener(ev,()=>{if(typeof kickLoop==="function")kickLoop();},{capture:true,passive:true});
 });
 function onAudioHidden(){
-if(wasHidden)return;wasHidden=true;audioGen++;
-clearPendingSounds();
-try{if(_loopTimer){clearTimeout(_loopTimer);_loopTimer=null;}}catch(e){}
+  if(wasHidden)return;wasHidden=true;audioGen++;
+  audioNeedsRecovery=true;audioUnlocked=false;recoveryRebuildUsed=false;
+  visibleCtxTime=AC?AC.currentTime:null;
+  clearPendingSounds(); /* 切后台清队列，回来不补播旧声 */
+  if(probeTimer){clearTimeout(probeTimer);probeTimer=null;}
+  try{if(_loopTimer){clearTimeout(_loopTimer);_loopTimer=null;}}catch(e){}
 }
 function onAudioVisible(){
-if(!wasHidden){
-if(typeof kickLoop==="function")kickLoop();
-if(AC&&AC.state!=="running")resumeAudio();
-return;
-}
-wasHidden=false;audioGen++;
-clearPendingSounds();
-visibleAt=performance.now();resumeGraceUntil=visibleAt+300;recoveringUntil=visibleAt+300;
-webAudioBroken=false;
-if(typeof noteAudioResume==="function")noteAudioResume();
-try{lastFrame=performance.now();}catch(e){}
-if(typeof recoverFromBackground==="function")recoverFromBackground();
-else if(typeof kickLoop==="function")kickLoop();
-if(AC)resumeAudio();
+  if(!wasHidden){
+    if(typeof kickLoop==="function")kickLoop();
+    if(AC&&(AC.state!=="running"||audioNeedsRecovery)){audioNeedsRecovery=true;resumeAudio(false);}
+    return;
+  }
+  wasHidden=false;audioGen++;
+  clearPendingSounds(); /* 不补播任何旧声音 */
+  visibleAt=performance.now();resumeGraceUntil=visibleAt+300;recoveringUntil=visibleAt+300;
+  audioNeedsRecovery=true;recoveryRebuildUsed=false;
+  visibleCtxTime=AC?AC.currentTime:null;
+  webAudioBroken=false; /* 后台冻结不算坏，恢复窗后仍冻结才重新判 */
+  if(typeof noteAudioResume==="function")noteAudioResume();
+  try{lastFrame=performance.now();}catch(e){}
+  if(typeof recoverFromBackground==="function")recoverFromBackground();
+  else if(typeof kickLoop==="function")kickLoop();
+  restoreMasterGain();
+  if(AC)resumeAudio(false); /* 预备恢复：能静默恢复就恢复，不能则等第一次点按在手势内恢复/重建 */
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)onAudioHidden();else onAudioVisible();});
 window.addEventListener("pagehide",onAudioHidden);
@@ -3504,7 +3590,7 @@ get decoded(){return decodedCount;},get total(){return totalSamples;},
 get audioState(){return AC?AC.state:"none";},get audioUnlocked(){return audioUnlocked;},
 get pendingSounds(){return pendingSounds.length;},get decodeFailed(){return decodeFailed;},
 get standalone(){return isStandalone();},get audioContext(){return AC;},initAudio,buttonSound,playSwitch,failSound,
-audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,webAudioBroken,waAdvanced,audioGen,resumeGrace:inResumeGrace(),standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
+audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,webAudioBroken,waAdvanced,audioGen,resumeGrace:inResumeGrace(),standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted,needsRecovery:audioNeedsRecovery,rebuilds:audioRebuilds,cachedSamples:Object.keys(sampleDataCache).length,masterGain:master?master.gain.value:null,currentTime:AC?AC.currentTime:null}),
 get coins(){return save.coins;},get totalScore(){return save.totalScore;},get clearedMax(){return save.clearedMax;},get campaign(){return campaign;},get levelElim(){return levelElim;},get levelStartScore(){return levelStartScore;},get inv(){return save.inv;},get unlocked(){return save.unlocked;},get skin(){return save.skin;},get pack(){return save.pack;},
 remaining:remainingCount,hasMoves,groupAt,levelParams,genBoardColors,genClassicColors,mulberry32,boardStats,GLYPHS,scoreThreshold,remainingBonus,settleLevel,
 cellCenter:(col,row)=>{const r=canvas.getBoundingClientRect();return{x:r.left+(col+0.5)*cell,y:r.top+(row+0.5)*cell};},
