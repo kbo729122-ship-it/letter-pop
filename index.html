@@ -341,11 +341,11 @@
   body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:var(--appH,100dvh)}
   #app{height:var(--appH,100dvh)}
   .overlay{padding:calc(max(env(safe-area-inset-top),8px) + 6px) 12px calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + 10px)}
-  .panel{max-height:100%}
+  .panel{max-height:min(100%,780px)}
   /* 主页保持浏览器版自然比例：卡片不撑满高度，角色与模式卡自然高度不拉伸；
      standalone 长屏多出来的高度只作上下留白，整卡在安全区内居中。宽度贴近屏幕两侧。 */
   #startOverlay{align-items:center;padding-left:10px;padding-right:10px}
-  .startPanel{width:100%;max-height:100%;overflow-y:auto}
+  .startPanel{width:100%;max-height:min(100%,780px);overflow-y:auto}
   .modeCard{display:flex;flex-direction:column;align-items:flex-start}
   .modeCard .mcGo{margin-top:auto}
   @media (min-height:820px){
@@ -357,9 +357,15 @@
     .startPanel .modeCards{margin-top:16px}
     .startPanel .btnRow4{margin-top:14px}
   }
-  /* 棋盘页撑满：棋盘面板占满剩余高度，键帽居中，工具栏贴底 */
-  #boardWrap{flex:1 1 auto;min-height:0;width:100%;max-width:536px;margin-top:10px;display:flex;align-items:center;justify-content:center}
-  #tools{margin-bottom:0}
+  /* ===== 定尺寸（浏览器/standalone 同一比例，任何地方不拉长）=====
+     棋盘面板高度 = 正方形棋盘边长 + 上下固定内边距（边框3+内边距8，两侧各11px），
+     面板 flex:none 绝不吃剩余高度；HUD、金币行、道具栏全部自然高度。
+     整组内容靠首尾 auto 外边距在安全区内垂直居中，
+     standalone 全屏多出的高度只作整组上下方的背景留白。 */
+  #hud{flex:none;margin-top:auto}
+  #info{flex:none}
+  #boardWrap{flex:0 0 auto;width:auto;max-width:100%;margin-top:10px;padding:8px}
+  #tools{flex:none;margin-bottom:auto}
   #palette{bottom:calc(max(env(safe-area-inset-bottom),var(--bottom-padding,0px)) + var(--appGap,0px) + 92px)}
 </style>
 <script>
@@ -1634,10 +1640,13 @@ let _lastResizeKey="";
 function resize(){
   if(window.__fitApp)window.__fitApp();
   const appH=window.__appH||window.innerHeight;
-  const hudH=$("hud").offsetHeight,toolsH=$("tools").offsetHeight;
-  const wrapH=$("boardWrap").clientHeight-16;
-  const availH=wrapH>200?wrapH:appH-hudH-38-toolsH-36;
-  boardPx=Math.max(250,Math.min(window.innerWidth-16,520,availH));
+  const hudH=$("hud").offsetHeight,infoH=$("info").offsetHeight,toolsH=$("tools").offsetHeight;
+  const appCs=getComputedStyle($("app"));
+  const padV=(parseFloat(appCs.paddingTop)||0)+(parseFloat(appCs.paddingBottom)||0);
+  /* 定尺寸：面板=棋盘+22（边框3+内边距8，上下左右各11），面板上外边距固定10；
+     棋盘边长由屏宽定、由整组可用高度封顶，多余高度只作整组上下背景留白，面板永不拉长 */
+  const availH=appH-padV-hudH-infoH-toolsH-10-22;
+  boardPx=Math.max(250,Math.min(window.innerWidth-16-22,498,availH));
   cell=boardPx/COLS;
   const dpr=Math.min(window.devicePixelRatio||1,1.5); /* DPR 封顶1.5：画布像素量比2.0少44% */
   const key=boardPx+"x"+window.innerWidth+"x"+appH+"x"+dpr;
@@ -2263,7 +2272,11 @@ function resultCharKey(passed){
 function resultCharSrc(passed){return IMG[resultCharKey(passed)]||IMG["bear-honey"];}
 let toastTimer=null;
 function toast(s){
-  const el=$("toast");el.textContent=s;el.classList.add("show");
+  const el=$("toast");el.textContent=s;
+  /* 整组居中后 HUD 不在屏顶：提示条贴金币行下方定位 */
+  const ir=$("info").getBoundingClientRect();
+  if(ir.bottom>0)el.style.top=(ir.bottom+8)+"px";
+  el.classList.add("show");
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove("show"),2200);
 }
 function showCombo(s){
@@ -2334,6 +2347,9 @@ function showPalette(){
     };
     p.appendChild(d);
   }
+  /* 整组居中后道具栏不在屏底：换色盘贴道具栏上方定位，不按屏底算 */
+  const tr=$("tools").getBoundingClientRect();
+  p.style.bottom=Math.max(8,window.innerHeight-tr.top+10)+"px";
   p.classList.add("show");
 }
 function hidePalette(){$("palette").classList.remove("show");}
