@@ -349,7 +349,7 @@
   @keyframes pokeFloat{0%{opacity:0;transform:translate(-50%,0) scale(.5) rotate(-8deg)}22%{opacity:1}100%{opacity:0;transform:translate(-50%,-74px) scale(1.25) rotate(10deg)}}
   #charBubble{position:fixed;z-index:96;pointer-events:none;background:linear-gradient(180deg,#fffdf6,#fff3da);border:2px solid rgba(254,172,47,.7);color:#7a4d03;font-weight:900;font-size:14px;border-radius:999px;padding:6px 15px;box-shadow:0 8px 20px rgba(217,138,6,.28);opacity:0;transform:translate(-50%,6px) scale(.85);transition:.22s cubic-bezier(.25,1.6,.45,1);white-space:nowrap}
   #charBubble.show{opacity:1;transform:translate(-50%,0) scale(1)}
-  body.busy #themeFx .fx,body.busy #bear,body.busy .floatCap,body.busy .floatGlyph{animation-play-state:paused}
+  body.busy #themeFx .fx,body.busy #bear,body.busy #startChar,body.busy #resultBear,body.busy .floatCap,body.busy .floatGlyph{animation-play-state:paused}
   body[data-skin="christmas"] #startChar,body[data-skin="christmas"] #resultBear{filter:drop-shadow(0 5px 7px rgba(140,90,60,.30)) drop-shadow(0 0 9px rgba(255,201,63,.45))}
   body[data-skin="explorer"] #startChar,body[data-skin="explorer"] #resultBear{filter:drop-shadow(0 6px 8px rgba(140,90,60,.30)) drop-shadow(-14px 20px 16px rgba(255,190,60,.42))}
   @media (prefers-reduced-motion:reduce){#startChar,#bear,#resultBear,.react-jump,.react-excited,.react-spin,.react-sad,.react-squash{animation:none!important}}
@@ -1073,9 +1073,11 @@ function buildDecodeQueue(){
   five.forEach(sw=>{push(sw,"up",0,true);push(sw,"space",0,true);});
   const prio=[];curPack().map.forEach(m=>{if(!prio.includes(m[0]))prio.push(m[0]);});
   if(!prio.includes("rainy-75"))prio.unshift("rainy-75");
-  prio.forEach(sw=>{push(sw,"down",1);push(sw,"down",2);});
-  Object.keys(SAMPLES).forEach(sw=>{SAMPLES[sw].down.forEach((_,i)=>push(sw,"down",i));});
-  Object.keys(SAMPLES).forEach(sw=>{SAMPLES[sw].up.forEach((_,i)=>push(sw,"up",i));push(sw,"space",0);});
+  /* 只解当前音效包用到的轴 + rainy-75（失败声）：其余音效包试听/换上时
+     ensurePackDecoded 再解，不在启动和消除期间后台解全部 41 个采样抢帧 */
+  prio.forEach(sw=>{const b=SAMPLES[sw];if(!b)return;
+    b.down.forEach((_,i)=>push(sw,"down",i));
+    b.up.forEach((_,i)=>push(sw,"up",i));push(sw,"space",0);});
   return q;
 }
 let decodeInFlight=0;const decodeInFlightKeys=new Set();
@@ -1138,11 +1140,15 @@ function boostDecode(sw){
 }
 function ensurePackDecoded(pack){
   /* 切主题/音效包后立即解码该包五色必需采样：队列里没有就补进队首，
-     不等空闲；解码完成前 playSwitch 走 HTMLAudio 同一采样兜底，不哑巴 */
+     不等空闲；解码完成前 playSwitch 先排队等 WebAudio，超时才 HTMLAudio 兜底 */
   if(!AC||!pack)return;
   const want=[];
   pack.map.slice(0,5).forEach(m=>{want.push([m[0],"down",0]);want.push([m[0],"up",0]);want.push([m[0],"space",0]);});
   want.push(["rainy-75","down",0]);want.push(["rainy-75","space",0]);
+  /* 变体随后补齐（轮换音色不丢），必需采样仍在队首 */
+  pack.map.forEach(m=>{const b=SAMPLES[m[0]];if(!b)return;
+    b.down.forEach((_,i)=>want.push([m[0],"down",i]));
+    b.up.forEach((_,i)=>want.push([m[0],"up",i]));});
   const queued=new Set(decodeQueue.map(it=>it.sw+"|"+it.kind+"|"+it.idx));
   const add=[];
   want.forEach(w=>{
@@ -1162,8 +1168,8 @@ function audioAfterThemeSwitch(){
   initAudio();
   if(master)master.gain.value=save.muted?0:0.95;
   resumeAudio();
-  unlockFallbackPool();
   ensurePackDecoded(curPack());
+  if(typeof schedulePrewarm==="function")schedulePrewarm();
 }
 function playSilentUnlock(){
   /* 一帧静默 buffer 直连 destination（不经 master，静音设置不影响解锁）；
@@ -1183,6 +1189,7 @@ function resumeAudio(){
   if(!AC)return;
   setAudioSessionPlayback();
   if(AC.state==="running"){audioUnlocked=true;return;}
+  if(typeof noteAudioResume==="function")noteAudioResume();
   /* suspended 和 iOS 的 interrupted 都要 resume，旧代码漏了后者 */
   try{
     const p=AC.resume();
@@ -1193,7 +1200,10 @@ function resumeAudio(){
   playSilentUnlock();
 }
 function initAudio(){
-  unlockFallbackPool();
+  /* 与奶蛋同路由：手势内先静默解锁音频会话一次，随后同手势建/resume
+     WebAudio，日常声音全走 WebAudio 游戏通道，不触发灵动岛正在播放 UI */
+  if(typeof unlockAudioSessionOnce==="function")unlockAudioSessionOnce();
+  if(typeof clearMediaSession==="function")clearMediaSession();
   if(AC&&AC.state==="running"&&!decodeQueue.length&&!failedDecodes.length){
     audioUnlocked=true;
     const gv=save.muted?0:0.95;
@@ -1210,9 +1220,11 @@ function initAudio(){
       master.connect(comp);comp.connect(AC.destination);
       Object.keys(SAMPLES).forEach(sw=>{buffers[sw]={down:[],up:[],space:null};});
       decodeQueue=buildDecodeQueue();
+      audioInitAt=performance.now();
+      if(typeof noteAudioResume==="function")noteAudioResume(true);
       if(AC.addEventListener)AC.addEventListener("statechange",()=>{
         if(!AC)return;
-        if(AC.state==="running"){audioUnlocked=true;flushPendingSounds();}
+        if(AC.state==="running"){audioUnlocked=true;if(typeof noteAudioResume==="function")noteAudioResume();flushPendingSounds();}
         else{audioUnlocked=false;resumeAudio();}
         updateSampleState();
       });
@@ -1229,6 +1241,7 @@ function initAudio(){
     failedDecodes=[];
   }
   scheduleDecode(true);
+  if(typeof schedulePrewarm==="function")schedulePrewarm();
   updateSampleState(); /* 立刻把「轻触屏幕后加载」换成真实进度，不等第一个解码完成 */
 }
 function updateSampleState(){
@@ -1237,78 +1250,148 @@ function updateSampleState(){
   if(typeof splashProgress==="function")splashProgress();
 }
 let variantIdx=0;
-/* 强兜底（真机 standalone 仍无声后改）：iOS 主屏幕 standalone 里
-   WebAudio 可能解码成功、state 甚至 running 却实际不出声，旧的
-   「排队 450ms 等 WebAudio」兜底永远不触发。所以 standalone 下
-   试听/消除/按钮/失败等一切声音直接走 HTMLAudio 元素池播同一真实
-   采样，完全不依赖 WebAudio 是否出声；非 standalone 保持 WebAudio
-   主路径，但 context 非 running 时也立即 HTMLAudio 补播、不等 450ms。 */
+/* 发声路由（与《砰！奶蛋出击》主屏幕版同一条路）：日常声音全走
+   WebAudio 游戏音效通道（手势内创建/resume、buffer 播真实采样），
+   不走 HTMLAudio 媒体元素——媒体元素每次短音效都会被 iOS 当正在播放，
+   灵动岛闪烁并掉帧。HTMLAudio 只做两件事：首次手势静默解锁音频会话
+   一次；WebAudio 确认坏掉（非 running 或 currentTime 不推进）时临时兜底。
+   兜底元素按采样专用预置、src 只设一次轮换复用，绝不每次播放换
+   base64 src 重新解码（旧版卡顿与闪岛的共同来源）。 */
 const IS_STANDALONE=(()=>{try{return window.navigator.standalone===true||window.matchMedia("(display-mode: standalone)").matches;}catch(e){return false;}})();
-const fallbackPool=[];let fallbackPlays=0,fallbackPoolIdx=0,htmlUnlockedCount=0;
+let fallbackPlays=0,htmlUnlockedCount=0,htmlSrcSets=0,htmlSrcResets=0,htmlUnlockPlays=0;
+let webAudioBroken=false,waFirstTime=-1,waSeenTime=-1,waSeenWall=0,waAdvanced=false,audioInitAt=0;
 const SILENT_WAV="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
-function makeFallbackEl(){
-  const el=new Audio();el.preload="auto";el.playsInline=true;
-  el._unlocked=false;el._tok=0;fallbackPool.push(el);return el;
+let _msClearedAt=0;
+function clearMediaSession(){
+  const now=performance.now();
+  if(now-_msClearedAt<800)return;_msClearedAt=now;
+  try{const ms=navigator.mediaSession;if(!ms)return;
+    ms.metadata=null;ms.playbackState="none";
+    ["play","pause","stop","previoustrack","nexttrack","seekbackward","seekforward","seekto"]
+      .forEach(a=>{try{ms.setActionHandler(a,null);}catch(e){}});
+  }catch(e){}
 }
-/* standalone 预创建池：首次手势只需在手势栈内逐个 play 静默解锁 */
-if(IS_STANDALONE){for(let i=0;i<16;i++){try{const el=makeFallbackEl();el.volume=0;el.src=SILENT_WAV;}catch(e){}}}
+function noteAudioResume(reset){
+  if(!AC)return;
+  if(reset){waFirstTime=-1;waAdvanced=false;webAudioBroken=false;}
+  waSeenTime=AC.currentTime;waSeenWall=performance.now();
+}
+function webAudioHealthy(){
+  if(!AC||AC.state!=="running")return false;
+  const t=AC.currentTime,now=performance.now();
+  if(waFirstTime<0)waFirstTime=t;
+  if(!waAdvanced&&t-waFirstTime>0.02){waAdvanced=true;
+    if(pendingSounds.length)setTimeout(flushPendingSounds,0);}
+  if(t>waSeenTime+0.001){waSeenTime=t;waSeenWall=now;if(waAdvanced)webAudioBroken=false;}
+  else if(waAdvanced&&now-waSeenWall>350)webAudioBroken=true;
+  return waAdvanced&&!webAudioBroken;
+}
+let sessionEl=null,sessionUnlocked=false;
+function unlockAudioSessionOnce(){
+  setAudioSessionPlayback();clearMediaSession();
+  if(sessionUnlocked)return;
+  try{
+    if(!sessionEl){
+      sessionEl=new Audio();sessionEl.preload="auto";sessionEl.playsInline=true;
+      try{sessionEl.disableRemotePlayback=true;}catch(e){}
+      sessionEl.volume=0;sessionEl.src=SILENT_WAV;htmlSrcSets++;
+    }
+    const p=sessionEl.play();htmlUnlockPlays++;
+    const done=()=>{sessionUnlocked=true;htmlUnlockedCount=1;
+      try{sessionEl.pause();sessionEl.currentTime=0;}catch(e){}clearMediaSession();};
+    if(p&&p.then)p.then(done,()=>{});
+    else done();
+  }catch(e){}
+}
+/* 兜底专用池：key=轴|种类|变体，每采样最多 3 个已加载元素轮换 */
+const sampleEls=new Map();
+function makeSampleEl(b64){
+  const el=new Audio();el.preload="auto";el.playsInline=true;
+  try{el.disableRemotePlayback=true;}catch(e){}
+  el._unlocked=false;
+  el.src="data:audio/wav;base64,"+b64;htmlSrcSets++; /* src 只设这一次 */
+  try{el.load();}catch(e){}
+  return el;
+}
+function getSampleEl(bank,kind,idx,b64){
+  const key=bank+"|"+kind+"|"+idx;
+  let entry=sampleEls.get(key);
+  if(!entry){entry={els:[],next:0};sampleEls.set(key,entry);}
+  for(let i=0;i<entry.els.length;i++){
+    const c=entry.els[(entry.next+i)%entry.els.length];
+    if(c.paused||c.ended){entry.next=(entry.next+i+1)%Math.max(1,entry.els.length);return c;}
+  }
+  if(entry.els.length<3){
+    try{const el=makeSampleEl(b64);entry.els.push(el);entry.next=entry.els.length%3;return el;}catch(e){}
+  }
+  const el=entry.els[entry.next%entry.els.length];entry.next++;
+  return el;
+}
+/* 预置当前包 5 色必需采样元素（只加载不播放，不触发灵动岛）；
+   仅在 WebAudio 已确认坏掉时才在手势内静默解锁这些元素 */
+let prewarmedPackId="";
+function prewarmFallbackSamples(){
+  try{
+    const pack=curPack();
+    if(prewarmedPackId===pack.id&&!webAudioBroken)return;
+    prewarmedPackId=pack.id;
+    const banks=[...new Set(pack.map.slice(0,5).map(m=>m[0]).concat("rainy-75"))];
+    banks.forEach(sw=>{const b=SAMPLES[sw];if(!b)return;
+      b.down.forEach((b64,i)=>getSampleEl(sw,"down",i,b64));
+      if(b.up[0])getSampleEl(sw,"up",0,b.up[0]);
+      if(b.space)getSampleEl(sw,"space",0,b.space);});
+  }catch(e){}
+}
+let _prewarmTimer=null;
+function schedulePrewarm(){
+  if(_prewarmTimer||prewarmedPackId===curPack().id)return;
+  _prewarmTimer=setTimeout(()=>{_prewarmTimer=null;prewarmFallbackSamples();},700);
+}
 function unlockFallbackPool(){
-  /* 每次点按都尝试：没解锁成功的元素下一次手势继续解锁，
-     不再像旧版一次失败就永久放弃；正在播真声的元素不打扰 */
-  setAudioSessionPlayback();
-  const target=IS_STANDALONE?16:8;
-  while(fallbackPool.length<target){try{makeFallbackEl();}catch(e){break;}}
-  fallbackPool.forEach(el=>{
+  /* 仅兜底模式调用：手势内把已预置元素静默解锁一遍，之后琶音
+     setTimeout 播放才不被 iOS 拦；WebAudio 健康时永不走到这里 */
+  setAudioSessionPlayback();clearMediaSession();
+  prewarmFallbackSamples();
+  sampleEls.forEach(entry=>entry.els.forEach(el=>{
     if(el._unlocked||el._unlocking||!el.paused)return;
     try{
-      if(!el.src)el.src=SILENT_WAV;
-      el.volume=0;el._unlocking=true;
-      const tok=++el._tok;
+      const vol=el.volume;el.volume=0;el._unlocking=true;
       const p=el.play();
-      if(p&&p.then)p.then(()=>{el._unlocking=false;if(!el._unlocked){el._unlocked=true;htmlUnlockedCount++;}
-        if(el._tok===tok){try{el.pause();el.currentTime=0;el.volume=1;}catch(e){}}},
-        ()=>{el._unlocking=false;});
-      else{el._unlocking=false;if(!el._unlocked){el._unlocked=true;htmlUnlockedCount++;}}
-    }catch(e){}
-  });
+      const done=ok=>{el._unlocking=false;if(ok)el._unlocked=true;
+        try{el.pause();el.currentTime=0;el.volume=vol;}catch(e){}clearMediaSession();};
+      if(p&&p.then)p.then(()=>done(true),()=>done(false));
+      else done(true);
+    }catch(e){el._unlocking=false;}
+  }));
 }
 function playFallbackSound(p){
   if(save.muted)return;
   const o=p.opt,s=SAMPLES[o._bank];if(!s)return;
   const arr=o.kind==="up"?s.up:s.down;
-  const b64=o.kind==="space"?(s.space||s.down[0]):(arr.length?arr[(variantIdx++)%arr.length]:(s.down[0]||s.space));
+  let kind=o.kind==="up"?"up":"down",idx=0,b64=null;
+  if(o.kind==="space"){kind="space";b64=s.space||s.down[0];if(!s.space)kind="down";}
+  else if(arr.length){idx=(variantIdx++)%arr.length;b64=arr[idx];}
+  else{b64=s.down[0]||s.space;kind=s.down[0]?"down":"space";}
   if(!b64)return;
-  if(!fallbackPool.length)unlockFallbackPool();
-  /* 池轮换：优先空闲元素，全部忙时轮换复用，消除琶音逐颗不丢声 */
-  let el=null;
-  for(let i=0;i<fallbackPool.length;i++){
-    const c=fallbackPool[(fallbackPoolIdx+i)%fallbackPool.length];
-    if(c.paused||c.ended){el=c;fallbackPoolIdx=(fallbackPoolIdx+i+1)%fallbackPool.length;break;}
-  }
-  if(!el){
-    if(fallbackPool.length<16){try{el=makeFallbackEl();}catch(e){}}
-    if(!el){el=fallbackPool[fallbackPoolIdx%fallbackPool.length];fallbackPoolIdx++;}
-  }
+  clearMediaSession();
+  const el=getSampleEl(o._bank,kind,idx,b64);
+  if(!el)return;
   try{
-    el._tok++; /* 作废未结算的静默解锁回调，防止它把真声 pause 掉 */
-    try{el.pause();}catch(e){}
-    el.src="data:audio/wav;base64,"+b64;
-    /* 每色差异用 volume + playbackRate 近似保留（mVol/mRate 已含在 opt） */
+    /* 不换 src、不 load：专用元素已加载，只调音量/速率后重播 */
+    try{if(!el.paused)el.pause();el.currentTime=0;}catch(e){}
     el.volume=Math.max(0,Math.min(1,(o.vol==null?1:o.vol)*(o._mVol||1)*0.95));
     el.playbackRate=Math.max(0.5,Math.min(2,(o._mRate||1)*(o.rate||1)));
     try{el.preservesPitch=false;el.webkitPreservesPitch=false;}catch(e){}
     const pr=el.play();fallbackPlays++;
-    if(pr&&pr.then)pr.then(()=>{if(!el._unlocked){el._unlocked=true;htmlUnlockedCount++;}},
-      ()=>{ /* 被系统打断/池元素被占用时换一个元素重试一次，不丢声 */
-        if(p._retried)return;p._retried=true;
-        try{el._unlocked=false;}catch(e){}
-        unlockFallbackPool();playFallbackSound(p);
-      });
+    if(pr&&pr.then)pr.then(()=>{el._unlocked=true;clearMediaSession();},
+      ()=>{ if(p._retried)return;p._retried=true;
+        el._unlocked=false;unlockFallbackPool();
+        setTimeout(()=>playFallbackSound(p),60); });
   }catch(e){}
 }
 function playHtmlSound(colorIdx,opt){
-  /* HTMLAudio 直达：delay/at 换算成毫秒间隔，消除琶音/失败下行不乱序 */
-  unlockFallbackPool();
+  /* HTMLAudio 兜底直达：delay/at 换算成毫秒间隔，琶音/失败下行不乱序 */
+  if(webAudioBroken)unlockFallbackPool();
   let delay=0;
   if(opt.delay!=null)delay=opt.delay;
   else if(opt.at!=null)delay=AC?Math.max(0,(opt.at-AC.currentTime)*1000):0;
@@ -1331,11 +1414,15 @@ function queuePendingSound(colorIdx,opt,since){
     if(entry.done)return;
     const i=pendingSounds.indexOf(entry);if(i<0)return;
     pendingSounds.splice(i,1);entry.done=true;
-    if(performance.now()-entry.since<=PENDING_FRESH_MS)playFallbackSound(entry);
+    if(performance.now()-entry.since<=PENDING_FRESH_MS){
+      if(AC&&!webAudioHealthy())webAudioBroken=true;
+      playFallbackSound(entry);
+    }
   },delay+450);
 }
 function flushPendingSounds(){
   if(!AC||AC.state!=="running"||!pendingSounds.length)return;
+  if(!webAudioHealthy())return; /* currentTime 没推进就别把声音播进虚空，留给兜底计时器 */
   const now=performance.now(),queue=pendingSounds;
   pendingSounds=[];
   queue.forEach(p=>{
@@ -1354,26 +1441,27 @@ function playSwitch(colorIdx,opt){
   if(opt.sample){bankName=opt.sample;bank=buffers[opt.sample];}
   else{const m=pack.map[colorIdx];bankName=m[0];bank=buffers[m[0]];mRate=m[1];mVol=m[2];}
   opt=Object.assign({},opt,{_bank:bankName,_mRate:mRate,_mVol:mVol});
-  if(IS_STANDALONE||!AC||!master||AC.state!=="running"){
-    /* standalone 直接 HTMLAudio；非 standalone 时 context 非 running
-       也立即 HTMLAudio 补播，不排队等 450ms。同时继续尝试恢复
-       WebAudio，下一次点按可能就 running 了（两条路径都解锁） */
-    playHtmlSound(colorIdx,opt);
+  if(!AC||!master||AC.state!=="running"||!webAudioHealthy()){
+    /* 与奶蛋同一条路：standalone 也走 WebAudio。context 还没 running/
+       currentTime 还没推进时先排队（450ms 内恢复就 WebAudio 补播，
+       HTMLAudio 日常播放 0 次）；确认坏掉才 HTMLAudio 兜底不哑巴 */
     if(AC&&AC.state!=="running")resumeAudio();
+    if(AC&&!webAudioBroken)queuePendingSound(colorIdx,opt);
+    else playHtmlSound(colorIdx,opt);
     return;
   }
-  if(!bank){playHtmlSound(colorIdx,opt);return;}
+  if(!bank){queuePendingSound(colorIdx,opt);return;}
   const pick=arr=>{const ready=arr.filter(Boolean);return ready.length?ready[(variantIdx++)%ready.length]:null;};
   let buf=null;
   if(opt.kind==="space")buf=bank.space||pick(bank.down);
   else if(opt.kind==="up")buf=pick(bank.up)||pick(bank.down);
   else buf=pick(bank.down);
-  if(!buf||AC.state!=="running"){
-    /* 采样没解好（刚换主题/音效包）或 context 没恢复：立即 HTMLAudio
-       播同一真实采样，不排队哑巴等；同时把必需采样提到队首解码 */
-    if(!buf){boostDecode(bankName);ensurePackDecoded(pack);}
-    playHtmlSound(colorIdx,opt);
-    resumeAudio();
+  if(!buf){
+    /* 采样没解好（刚换主题/音效包）：必需采样提到队首立即解，声音先
+       排队等 WebAudio（小 WAV 解码远快于 450ms），超时才 HTMLAudio
+       兜底同一采样——不哑巴，也不日常闪灵动岛 */
+    boostDecode(bankName);ensurePackDecoded(pack);
+    queuePendingSound(colorIdx,opt);
     scheduleDecode(true);
     return;
   }
@@ -2344,7 +2432,7 @@ function keycapSprites(){
   return imgs;
 }
 function drawKeycap(t,now){
-  const skin=curSkin();
+  const skin=_drawSkin||curSkin();
   const pal=t.c===5?null:skin.pal[t.c];
   const isSel=selectedSet.has(t);
   let shakeX=0;
@@ -2371,7 +2459,7 @@ function drawKeycap(t,now){
   const centerY=bottom-h/2;
   const x=cx-w/2,y=centerY-h/2;
   const destW=w/0.92*1.3,destH=(h+depth)/1.05*1.3;
-  const img=keycapSprites()[t.c];
+  const img=(_drawSprites||keycapSprites())[t.c];
   ctx.save();
   ctx.globalAlpha=alpha;
   /* 落地投影：越接近地面越大越深 */
@@ -2542,13 +2630,15 @@ function step(now,dt){
   if(rings.length)rings=rings.filter(r=>now-r.t<r.life);
   return moving||particles.length>0||rings.length>0||floaters.length>0||shake>0.2;
 }
+let _drawSprites=null,_drawSkin=null;const _tiles=[];
 function draw(now){
+  _drawSprites=keycapSprites();_drawSkin=curSkin();
   ctx.clearRect(0,0,boardPx,boardPx);
   ctx.save();
   if(shake>0.2){ctx.translate((Math.random()-0.5)*shake,(Math.random()-0.5)*shake);shake*=0.86;}
   ctx.drawImage(boardBg(),0,0,boardPx,boardPx); /* 棋盘格底预渲染，一次贴图 */
   let needSort=false;
-  const tiles=[];
+  const tiles=_tiles;tiles.length=0;
   for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
     const t=grid[r]&&grid[r][c];
     if(!t||(t.dead&&now>=t.popAt+155))continue;
@@ -2572,7 +2662,7 @@ function draw(now){
     ctx.restore();
   });
   particles.forEach(p=>drawParticle(ctx,p,now));
-  floaters=floaters.filter(f=>now-f.t<f.life);
+  if(floaters.length)floaters=floaters.filter(f=>now-f.t<f.life);
   floaters.forEach(f=>{
     const k=(now-f.t)/f.life;
     const y=f.y*cell-k*cell*1.8;
@@ -2596,7 +2686,7 @@ function draw(now){
   });
   ctx.restore();
 }
-let lastFrame=performance.now(),_loopTimer=null;
+let lastFrame=performance.now(),_loopTimer=null,_lastDrawAt=0,_wasMoving=false;
 function kickLoop(){if(_loopTimer){clearTimeout(_loopTimer);_loopTimer=null;requestAnimationFrame(loop);}}
 function loop(now){
   _loopTimer=null;
@@ -2605,14 +2695,20 @@ function loop(now){
   if(mode==="anim"&&now-animStartedAt>1100)forceFinishAnim();
   if(mode==="settle"&&settleRun&&now>settleDeadline)settleRun();
   const moving=step(now,dt);
-  if(moving||boardDirty){draw(now);boardDirty=false;}
-  /* 静止棋盘不重画：原先没事也 60fps 全棋盘重绘，手机一直满载 */
+  /* 静止零重绘；只有选中呼吸/回弹在动时 30fps 重绘（视觉保留），
+     粒子/冲击波/掉落/结算期间全速；动画停下补最后一帧定格 */
+  const fxBusy=mode==="anim"||mode==="settle"||particles.length||rings.length
+    ||floaters.length||shake>0.2||confetti.length;
+  if(boardDirty||(moving&&(fxBusy||now-_lastDrawAt>=33))||(_wasMoving&&!moving)){
+    draw(now);boardDirty=false;_lastDrawAt=now;
+  }
+  _wasMoving=moving;
   drawFx(now,dt);dailyTick(now);
   const active=moving||boardDirty||confetti.length||now<confettiUntil
     ||mode==="anim"||mode==="settle"
     ||(daily&&daily.type==="timed"&&mode==="play"&&!daily.ended);
   if(active)requestAnimationFrame(loop);
-  else _loopTimer=setTimeout(()=>requestAnimationFrame(loop),90);
+  else _loopTimer=setTimeout(()=>requestAnimationFrame(loop),200);
 }
 
 /* ============ UI 通用 ============ */
@@ -3653,7 +3749,7 @@ window.__game={
   get audioState(){return AC?AC.state:"none";},get audioUnlocked(){return audioUnlocked;},
   get pendingSounds(){return pendingSounds.length;},get decodeFailed(){return decodeFailed;},
   get standalone(){return isStandalone();},get audioContext(){return AC;},initAudio,buttonSound,playSwitch,failSound,
-  audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,fallbackPlays,htmlUnlocked:htmlUnlockedCount,htmlPool:fallbackPool.length,standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
+  audioInfo:()=>({state:AC?AC.state:"none",unlocked:audioUnlocked,silentUnlockPlays,decoded:decodedCount,total:totalSamples,decodeQueued:decodeQueue.length,decodeFailed,pending:pendingSounds.length,voices:activeVoices,fallbackPlays,htmlUnlocked:htmlUnlockedCount,htmlUnlockPlays,htmlSrcSets,htmlSrcResets,htmlPool:sampleEls.size,webAudioBroken,waAdvanced,standaloneMode:IS_STANDALONE,decodeInFlight,standalone:isStandalone(),audioSession:(navigator.audioSession&&navigator.audioSession.type)||null,muted:save.muted}),
   get coins(){return save.coins;},get totalScore(){return save.totalScore;},get clearedMax(){return save.clearedMax;},get campaign(){return campaign;},get levelElim(){return levelElim;},get levelStartScore(){return levelStartScore;},get inv(){return save.inv;},get unlocked(){return save.unlocked;},get skin(){return save.skin;},get pack(){return save.pack;},
   remaining:remainingCount,hasMoves,groupAt,levelParams,genBoardColors,genClassicColors,mulberry32,boardStats,GLYPHS,scoreThreshold,remainingBonus,settleLevel,
   cellCenter:(col,row)=>{const r=canvas.getBoundingClientRect();return{x:r.left+(col+0.5)*cell,y:r.top+(row+0.5)*cell};},
