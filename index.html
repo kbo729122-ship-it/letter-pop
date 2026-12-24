@@ -651,7 +651,7 @@ body::before,body::after,#themeFx,#fxCanvas,.overlay,#splash{bottom:auto;height:
 <button class="bigBtn alt" id="importBtn" style="font-size:16px;padding:16px 6px">导入存档码</button>
 </div>
 </div>
-<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 挑战难度2</div>
+<div style="text-align:center;font-size:11px;font-weight:700;opacity:.45;margin-top:12px">v2026.12.25 · 挑战难度3</div>
 </div>
 </div>
 <div class="overlay" id="shopOverlay">
@@ -1030,7 +1030,7 @@ let a=seed>>>0;
 return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
 }
 let AC=null,master=null;
-let audioUnlocked=false,lastSilentUnlockAt=-1000,silentUnlockPlays=0;
+let audioUnlocked=false,silentUnlockPlays=0; /* 静默 buffer 解锁已删除，此计数恒为 0，仅供冒烟断言 */
 const buffers={};let decodedCount=0,totalSamples=0,decodeFailed=0,lastDecodeFailAt=0;
 Object.values(SAMPLES).forEach(s=>{totalSamples+=s.down.length+s.up.length+1;});
 let decodeQueue=[],decodeRunning=false,activeVoices=0;
@@ -1049,10 +1049,12 @@ pendingSounds.forEach(p=>{p.done=true;if(p._timer)clearTimeout(p._timer);});
 pendingSounds=[];
 }
 function setAudioSessionAmbient(){
-try{
-if(navigator.audioSession&&navigator.audioSession.type!=="ambient")
-navigator.audioSession.type="ambient";
-}catch(e){}
+  /* 无条件赋值、不做 !== 去重：系统切后台/恢复页面后可能已重置会话，
+     去重会误以为还是 ambient 而没真正切回混音。只在真实点按手势内
+     调用（initAudio/resumeAudio 均有手势门禁），打开/回前台不调用。 */
+  try{
+    if(navigator.audioSession)navigator.audioSession.type="ambient";
+  }catch(e){}
 }
 function buildDecodeQueue(){
 const seen=new Set(),q=[];
@@ -1151,19 +1153,6 @@ if(master)master.gain.value=save.muted?0:0.95;
 resumeAudio();
 ensurePackDecoded(curPack());
 }
-function playSilentUnlock(force){
-  if(!AC||AC.state==="closed")return;
-const now=performance.now();
-if(now-lastSilentUnlockAt<(force?60:250))return;
-lastSilentUnlockAt=now;
-try{
-const src=AC.createBufferSource();
-src.buffer=AC.createBuffer(1,1,22050);
-src.connect(AC.destination);
-src.start(0);
-silentUnlockPlays++;
-}catch(e){}
-}
 function restoreMasterGain(){if(master)master.gain.value=save.muted?0:0.95;}
 function retryFailedDecodes(){
   if(failedDecodes.length&&performance.now()-lastDecodeFailAt>2000){
@@ -1188,7 +1177,7 @@ function createAudioContext(){
     if(AC!==ctx)return; /* 已被替换的旧 context 事件不许干扰新 context */
     if(ctx.state==="running"){recoveringUntil=0;if(typeof noteAudioResume==="function")noteAudioResume();scheduleRecoveryProbe(false);flushPendingSounds();}
     else{audioUnlocked=false;audioNeedsRecovery=true;
-      if(document.hidden)clearPendingSounds();else resumeAudio(false);}
+      if(document.hidden)clearPendingSounds(); /* 非 running 只标记待恢复，绝不在 statechange 里 resume 激活会话，等下一次点按手势内恢复 */}
     updateSampleState();
   });
   return ctx;
@@ -1221,23 +1210,23 @@ function rebuildAudioContext(){
   try{createAudioContext();}catch(e){AC=null;master=null;audioNeedsRecovery=true;return false;}
   audioNeedsRecovery=true; /* 新 context 确认 currentTime 推进前仍算恢复中，排队声不丢 */
   extendPendingForRecovery();
-  resumeAudio(true); /* 同步 resume + 静默 buffer；采样用缓存字节重解码，不重复下载 */
+  resumeAudio(true); /* 手势内同步 resume 解锁；采样用缓存字节重解码，不重复下载 */
   scheduleDecode(true);updateSampleState();
   return true;
 }
 function resumeAudio(force){
   if(document.hidden)return;
   if(!AC)return; /* 还没点按过就不碰音频会话，一打开不打断小窗视频 */
-  setAudioSessionAmbient(); /* resume 前先设 ambient，与小窗声音混播 */
+  if(!gestureRecent(1200))return; /* 只在真实点按手势内激活：打开/回前台/定时器路径一律不 resume、不设会话 */
+  setAudioSessionAmbient(); /* resume 前无条件强制设 ambient，与小窗声音混播 */
   if(AC.state==="closed"){rebuildAudioContext();return;}
   restoreMasterGain();
   if(AC.state==="running"){
-    playSilentUnlock(audioNeedsRecovery||!audioUnlocked);
     if(audioNeedsRecovery)scheduleRecoveryProbe(!!force);
     else audioUnlocked=true;
     return;
   }
-  /* suspended / interrupted：必须在手势栈内同步 resume 并播静默 buffer 解锁 */
+  /* suspended / interrupted：只在手势栈内同步 resume 解锁，不播静默 buffer */
   audioNeedsRecovery=true;
   if(typeof noteAudioResume==="function")noteAudioResume();
   try{
@@ -1247,13 +1236,12 @@ function resumeAudio(force){
       if(ctx.state==="running"){restoreMasterGain();scheduleDecode(true);scheduleRecoveryProbe(!!force);flushPendingSounds();}
     },()=>{if(AC===ctx)audioNeedsRecovery=true;});
   }catch(e){audioNeedsRecovery=true;}
-  playSilentUnlock(true);
   scheduleRecoveryProbe(!!force);
 }
 function initAudio(){
   const inGesture=gestureRecent(1200);
-  if(!AC&&!inGesture)return; /* 加载时不预建 context、不播静默解锁，等第一次点按再解锁 */
-  setAudioSessionAmbient(); /* 首次手势解锁/每次恢复前先设 ambient 混音 */
+  if(!inGesture)return; /* 打开/回前台/非手势调用完全不碰音频：不建 context、不 resume、不设会话，等真实点按 */
+  setAudioSessionAmbient(); /* 每次手势无条件强制设 ambient 混音，再创建/resume */
   if(AC&&AC.state==="closed"){rebuildAudioContext();return;}
   if(AC&&audioNeedsRecovery){
     restoreMasterGain(); /* 静音标记只认 save.muted，恢复不误置 */
@@ -1270,7 +1258,6 @@ function initAudio(){
     if(inGesture&&webAudioBroken){audioNeedsRecovery=true;recoveryRebuildUsed=true;rebuildAudioContext();return;}
     audioUnlocked=true;restoreMasterGain();flushPendingSounds();return;
   }
-  setAudioSessionAmbient();
   if(!AC){
     try{createAudioContext();}catch(e){AC=null;master=null;return;}
   }
@@ -1311,8 +1298,7 @@ function armPendingTimer(entry,timeoutMs){
       const i=pendingSounds.indexOf(entry);if(i>=0)pendingSounds.splice(i,1);
       entry.done=true;return;
     }
-    if(AC&&AC.state!=="running")resumeAudio(false);
-    flushPendingSounds();
+    flushPendingSounds(); /* 定时器路径不 resume 激活会话；context 没恢复就按下面逻辑丢弃，等下一次点按恢复 */
     if(!entry.done){ /* 仍没播出（context 没恢复/采样没解好）：丢弃，不积压、不转媒体通道 */
       const i=pendingSounds.indexOf(entry);if(i>=0)pendingSounds.splice(i,1);
       entry.done=true;
@@ -1452,10 +1438,13 @@ function onAudioHidden(){
   try{if(_loopTimer){clearTimeout(_loopTimer);_loopTimer=null;}}catch(e){}
 }
 function onAudioVisible(){
-  if(AC)setAudioSessionAmbient(); /* 回前台恢复前先设 ambient，不打断小窗视频 */
+  /* 打开/回前台/pageshow/focus/visibilitychange：完全不碰音频——
+     不 resume、不建 context、不设 audioSession、不播静默 buffer、
+     不动 master gain，只做记账 + 恢复棋盘动画循环，避免激活音频
+     会话打断画中画小窗。visibleCtxTime 只是只读快照，供第一次点按
+     在手势内判断 context 是否冻结需重建，读取不激活会话。 */
   if(!wasHidden){
     if(typeof kickLoop==="function")kickLoop();
-    if(AC&&(AC.state!=="running"||audioNeedsRecovery)){audioNeedsRecovery=true;resumeAudio(false);}
     return;
   }
   wasHidden=false;audioGen++;
@@ -1468,8 +1457,7 @@ function onAudioVisible(){
   try{lastFrame=performance.now();}catch(e){}
   if(typeof recoverFromBackground==="function")recoverFromBackground();
   else if(typeof kickLoop==="function")kickLoop();
-  restoreMasterGain();
-  if(AC)resumeAudio(false); /* 预备恢复：能静默恢复就恢复，不能则等第一次点按在手势内恢复/重建 */
+  /* 音频恢复留给第一次真实点按：手势内强制设 ambient + resume/重建 + master gain 恢复 */
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)onAudioHidden();else onAudioVisible();});
 window.addEventListener("pagehide",onAudioHidden);
